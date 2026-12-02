@@ -1,7 +1,7 @@
 # Supported `ty` versions — empirical findings
 
 `tyf` does not ship `ty`; it drives whatever `ty` LSP server is installed on the
-user's machine. `ty` is `0.0.x` with frequent releases and breaking changes, so
+user's machine. `ty` releases frequently (115 `0.0.x` versions, then `1.0.0`), so
 "green CI against one pinned `ty`" says nothing about the version a user
 actually has. This document records the **empirical** evidence behind the
 versions `tyf` is tested against, and is the human-readable companion to the
@@ -121,8 +121,9 @@ to a recent, comfortable baseline:
 
 - **Floor: `0.0.15`** (Feb 2026) — well clear of the `≤0.0.5` capability gap and
   the cold-start flake; recent enough that running anything older is unlikely.
-- **Latest tested: `0.0.49`.**
-- Supported range **`0.0.15` → `0.0.49`**, encoded in
+- **Latest tested: `1.0.0`** (it was `0.0.49` when this phase was written; see
+  Phase 4 for the extension).
+- Supported range **`0.0.15` → `1.0.0`**, encoded in
   [`ci/ty-versions.json`](../../ci/ty-versions.json) (`floor`, `latest`, the
   `supported` list the nightly drift job samples, and the curated `matrix`).
   `0.0.18` is kept as a matrix middle because it is the version `uv.lock` pins.
@@ -179,7 +180,7 @@ Instead:
   (`common::has_call_hierarchy`) and **skips** below `0.0.41`, because the
   *blocking* matrix (`0.0.15`, `0.0.18`, `0.0.33`) deliberately runs versions
   that predate the feature. The suite does run for real on the non-blocking
-  `0.0.49` job and on any nightly draw at or above `0.0.41`.
+  `0.0.49` and `1.0.0` jobs and on any nightly draw at or above `0.0.41`.
 - `uv.lock` pins `ty 0.0.18`, so a local `uv sync` + `cargo test` **skips** the
   `calls` suite (it prints why). To exercise it locally, install a newer `ty`:
   `uv pip install "ty>=0.0.41" --reinstall`.
@@ -187,6 +188,53 @@ Instead:
 Whether to raise the floor — or promote a `>= 0.0.41` version to the blocking
 matrix so `calls` is gated on every PR — is a call for the version-floor task;
 there is a `TODO` pointing here at the capability check in `src/lsp/client.rs`.
+
+## Phase 4 — `ty 1.0.0`
+
+`ty 1.0.0` (2026-12-01) is the first stable release, following `0.0.115`. It
+needs **no change in `tyf`**.
+
+- **Full suite at `1.0.0`:** `cargo test --all-features` is green, including
+  the `calls` suite (476 tests, 95 of them in the `ty`-driving integration
+  binaries the CI matrix runs).
+- **Sampled sweep of the gap.** The CI-matrix suite was run, with a hard-killed
+  daemon between versions, at `0.0.50`, `0.0.55`, `0.0.60`, `0.0.65`, `0.0.70`,
+  `0.0.73`, `0.0.75`, `0.0.80`, `0.0.85`, `0.0.90`, `0.0.95`, `0.0.100`,
+  `0.0.105`, `0.0.110`, `0.0.114`, `0.0.115` and `1.0.0`: 95 passed, 0 failed
+  at every one. The versions in between were **not** run individually; they are
+  in the `supported` list so the nightly drift job samples them.
+- **Output is unchanged.** A battery of 19 `tyf` invocations (`show`, `find`,
+  `refs`, `members`, `calls`, `list`; human and JSON formats; `test_project`
+  and the repo-root fixtures) renders **byte-identical** output at `0.0.49`,
+  `0.0.73` and `1.0.0`. At `0.0.18` only the two `calls` invocations differ
+  (the expected `unsupported_by_ty` exit `3`). Latency is flat as well
+  (~135 ms cold first query, 5–30 ms warm).
+- **Version parsing.** Both the product (`parse_version` in
+  `src/lsp/server.rs`, a pass-through string) and the test gate
+  (`parse_ty_version` in `tests/integration/common.rs`, a `(major, minor,
+  patch)` tuple compared lexicographically) handle `1.0.0` correctly, so the
+  `calls` gate (`>= 0.0.41`) keeps working.
+- **The `ty` CLI** still has only `check`, `server`, `version` and `explain`:
+  no navigation subcommands, so nothing overlaps with `tyf`.
+
+### Server capabilities `tyf` does not use yet
+
+Diffing the `initialize` result across versions shows what `ty` has added
+since the floor. None of it is needed by today's commands; these are options
+for new ones.
+
+| capability | `0.0.18` | `0.0.49` | `0.0.73` | `1.0.0` | probed at `1.0.0` |
+|---|---|---|---|---|---|
+| `callHierarchyProvider` | – | yes | yes | yes | used by `tyf calls` |
+| `typeHierarchyProvider` | – | yes | yes | yes | `subtypes` of `Widget` → `Button`, `TextInput`; `supertypes` → `ABC` (in typeshed) |
+| `implementationProvider` | – | – | yes | yes | on `Shape` → `Shape`, `Circle`, `Rectangle`; on `Shape.area` → the base method and both overrides |
+| `renameProvider` (with `prepareProvider`) | yes | yes | yes | yes | not probed |
+| `workspace.fileOperations.willRename` | – | – | – | yes | not probed (import rewrites on file/folder move) |
+
+Both hierarchy features are **nominal only**: asked about the `Drawable`
+protocol, `implementation` returns just the protocol's own method and
+`typeHierarchy/subtypes` returns nothing, although `Canvas` satisfies it
+structurally.
 
 ## Curated CI matrix
 
@@ -196,7 +244,7 @@ full sweep on every push. It runs a curated subset read from
 
 - **Blocking** (per push/PR): floor + middles (`0.0.15`, `0.0.18`, `0.0.33`). A
   regression here fails the PR.
-- **Non-blocking** (per push/PR): latest (`0.0.49`), `continue-on-error` so a
+- **Non-blocking** (per push/PR): `0.0.49` and latest (`1.0.0`), `continue-on-error` so a
   fresh `ty` release pings us without blocking unrelated PRs.
 - **Nightly drift** (cron, non-blocking): floor + latest + one **random**
   in-between version drawn fresh each run from the `supported` list, so over a

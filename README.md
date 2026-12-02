@@ -211,11 +211,12 @@ RUST_LOG=ty_find=debug cargo run -- find hello_world
 ### Testing / supported `ty` versions
 
 `tyf` does not ship `ty` — it drives whatever `ty` LSP server you have
-installed. `ty` is `0.0.x` and changes frequently, so the integration suite is
-run in CI against a curated set of **pinned, exact** `ty` versions on every push
-and PR (and on dependabot `ty` bumps).
+installed. `ty` releases frequently (well over a hundred `0.0.x` versions before
+`1.0.0`), so the integration suite is run in CI against a curated set of
+**pinned, exact** `ty` versions on every push and PR (and on dependabot `ty`
+bumps).
 
-The tested floor is **`0.0.15`** and the current latest tested is **`0.0.49`**.
+The tested floor is **`0.0.15`** and the current latest tested is **`1.0.0`**.
 This is a practical baseline, not a hard limit: the suite behaves identically
 (same output, same ~180ms cold start) across the whole modern range — genuine
 capability gaps only exist in `ty ≤ 0.0.5`, which don't return multi-file

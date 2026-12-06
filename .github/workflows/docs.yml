@@ -46,7 +46,7 @@ jobs:
       - name: Sync docs version badge with Cargo.toml
         run: bash docs/gen-version.sh
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Release notes page
         run: uvx --from git+https://github.com/mojzis/relnotes relnotes page --out docs/src/release-notes.md

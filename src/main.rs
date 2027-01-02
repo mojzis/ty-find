@@ -21,6 +21,7 @@ use cli::args::{Cli, Commands};
 use cli::classify_error;
 use cli::output::OutputFormatter;
 use cli::style::{Styler, UseColor};
+use commands::{CommandOutput, Outcome};
 #[cfg(unix)]
 use daemon::client::DEFAULT_TIMEOUT;
 #[cfg(not(unix))]
@@ -73,14 +74,23 @@ async fn main() {
         eprintln!("Debug log: {}", log.path().display());
     }
 
-    if let Err(e) = result {
+    match result {
+        Ok(Outcome::Found) => {}
+        // A clean "not found" exits 1, as in grep. The handler's output already
+        // says so, and `emit` has flushed it.
+        Ok(Outcome::Missed) => {
+            #[allow(clippy::exit)]
+            std::process::exit(1);
+        }
         // Usage and runtime errors both exit 2; a capability the installed ty
         // lacks exits 3, so a caller can tell "upgrade ty" apart from them and
-        // from a clean "not found" (which exits 0).
-        let report = classify_error(&e);
-        eprintln!("{}", styler.error(&report.message));
-        #[allow(clippy::exit)]
-        std::process::exit(report.exit_code);
+        // from a miss.
+        Err(e) => {
+            let report = classify_error(&e);
+            eprintln!("{}", styler.error(&report.message));
+            #[allow(clippy::exit)]
+            std::process::exit(report.exit_code);
+        }
     }
 }
 
@@ -128,7 +138,7 @@ fn resolve_workspace(explicit: Option<&Path>, cwd: &Path) -> Result<(PathBuf, St
     }
 }
 
-async fn run(cli: Cli, styler: Styler, debug_log: Option<Arc<DebugLog>>) -> Result<()> {
+async fn run(cli: Cli, styler: Styler, debug_log: Option<Arc<DebugLog>>) -> Result<Outcome> {
     // Log CLI args
     if let Some(ref log) = debug_log {
         let args: Vec<String> = std::env::args().collect();
@@ -147,9 +157,7 @@ async fn run(cli: Cli, styler: Styler, debug_log: Option<Arc<DebugLog>>) -> Resu
     let formatter = OutputFormatter::with_detail(cli.format, cli.detail, styler);
     let timeout = cli.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs);
 
-    dispatch_command(cli.command, &workspace_root, &formatter, timeout, debug_log.as_ref()).await?;
-
-    Ok(())
+    dispatch_command(cli.command, &workspace_root, &formatter, timeout, debug_log.as_ref()).await
 }
 
 /// The `calls`-specific options, grouped so the dispatcher stays readable.
@@ -175,7 +183,7 @@ async fn dispatch_calls(
     symbols: &[String],
     opts: CallsOptions,
     ctx: DispatchContext<'_>,
-) -> Result<()> {
+) -> Result<CommandOutput> {
     let direction = if opts.incoming {
         lsp::protocol::CallDirection::Incoming
     } else {
@@ -192,11 +200,11 @@ async fn dispatch_calls(
         ctx.timeout,
         ctx.debug_log.cloned(),
     )
-    .await?
-    .emit();
-    Ok(())
+    .await
 }
 
+/// Run one subcommand, print what it produced, and report whether it found
+/// anything. Commands that are not lookups always count as found.
 // One arm per subcommand, so this grows with the command surface rather than
 // with any one command's complexity.
 #[allow(clippy::too_many_lines)]
@@ -206,9 +214,9 @@ async fn dispatch_command(
     formatter: &OutputFormatter,
     timeout: Duration,
     debug_log: Option<&Arc<DebugLog>>,
-) -> Result<()> {
+) -> Result<Outcome> {
     let ctx = DispatchContext { formatter, timeout, debug_log };
-    match command {
+    let output = match command {
         Commands::Find { file, symbols, fuzzy } => {
             commands::handle_find_command(
                 workspace_root,
@@ -220,7 +228,6 @@ async fn dispatch_command(
                 debug_log.cloned(),
             )
             .await?
-            .emit();
         }
         Commands::References {
             queries,
@@ -248,7 +255,6 @@ async fn dispatch_command(
                 debug_log.cloned(),
             )
             .await?
-            .emit();
         }
         Commands::Members { file, symbols, all } => {
             commands::handle_members_command(
@@ -261,11 +267,10 @@ async fn dispatch_command(
                 debug_log.cloned(),
             )
             .await?
-            .emit();
         }
         Commands::Calls { symbols, incoming, outgoing: _, depth, external, file } => {
             let opts = CallsOptions { incoming, depth, external };
-            dispatch_calls(workspace_root, file.as_deref(), &symbols, opts, ctx).await?;
+            dispatch_calls(workspace_root, file.as_deref(), &symbols, opts, ctx).await?
         }
         Commands::DocumentSymbols { file } => {
             commands::handle_document_symbols_command(
@@ -276,7 +281,6 @@ async fn dispatch_command(
                 debug_log.cloned(),
             )
             .await?
-            .emit();
         }
         Commands::Show { file, symbols, doc, references, references_limit, tests, all } => {
             commands::handle_show_command(
@@ -294,13 +298,13 @@ async fn dispatch_command(
                 debug_log.cloned(),
             )
             .await?
-            .emit();
         }
         Commands::Mcp { workspace: _ } => {
             // Already folded into `workspace_root` by `run`.
             #[cfg(unix)]
             {
                 mcp::serve_stdio(workspace_root.to_path_buf(), timeout).await?;
+                return Ok(Outcome::Found);
             }
             #[cfg(not(unix))]
             {
@@ -314,6 +318,7 @@ async fn dispatch_command(
             #[cfg(unix)]
             {
                 commands::handle_daemon_command(command).await?;
+                return Ok(Outcome::Found);
             }
             #[cfg(not(unix))]
             {
@@ -324,11 +329,16 @@ async fn dispatch_command(
         Commands::GenerateDocs { output_dir } => {
             let cmd = Cli::command();
             cli::generate_docs::generate_docs(&cmd, &output_dir)?;
+            return Ok(Outcome::Found);
         }
         // Handled in `main` before anything else; unreachable here, but a
         // panic would be the wrong way to say so.
-        Commands::Guide { page } => print_guide(page),
-    }
+        Commands::Guide { page } => {
+            print_guide(page);
+            return Ok(Outcome::Found);
+        }
+    };
 
-    Ok(())
+    output.emit()?;
+    Ok(output.outcome)
 }

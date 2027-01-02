@@ -18,7 +18,8 @@ pub struct ErrorReport {
 ///
 /// As in grep, usage errors and runtime failures are both 2; the message tells
 /// them apart (runtime ones start with `Error: `). A missing `ty` capability is
-/// 3. A clean "not found" is none of these: it is a success.
+/// 3. A clean "not found" is not an error and never gets here: the handler
+/// reports it as `Outcome::Missed`, and `main` exits 1.
 pub fn classify_error(error: &anyhow::Error) -> ErrorReport {
     if let Some(usage) = error.downcast_ref::<crate::commands::UsageError>() {
         return ErrorReport { message: usage.0.clone(), exit_code: 2 };

@@ -21,7 +21,7 @@
 
 **Two frontends, one bridge**:
 - The CLI and the MCP server (`tyf mcp`, `src/mcp/`) are peers. Both parse a request, call the same `handle_*_command` in `src/commands.rs`, and render the result; neither does LSP work of its own. The MCP surface covers the five lookup commands; `calls` is CLI-only while it remains gated on `ty >= 0.0.41`.
-- Command handlers return a `CommandOutput { stdout, stderr }` rather than printing. The CLI calls `emit()`; the MCP bridge calls `combined()` and returns it as text content. There is one renderer, so tool output is byte-identical (modulo trailing whitespace) to `tyf --detail condensed --color never`.
+- Command handlers return a `CommandOutput { stdout, stderr, outcome }` rather than printing. The CLI calls `emit()` and exits 1 when `outcome` is `Missed` (no query in a `find`, `show`, `refs` or `members` call matched); the MCP bridge calls `combined()`, returns it as text content and ignores `outcome`. There is one renderer, so tool output is byte-identical (modulo trailing whitespace) to `tyf --detail condensed --color never`.
 - The MCP server adds no daemon-side logic, no retries, and no protocol of its own: it is stdio in, existing daemon RPC out. One warm index serves both frontends.
 - `tyf mcp` owns stdout for the JSON-RPC stream, so nothing else may write there — `--verbose` logging is routed to stderr for that subcommand.
 - rmcp serves each tool call on its own task, so a harness can pipeline calls. LSP work is still serialized by the daemon, but daemon *startup* is not idempotent, so `ensure_daemon_running` takes a process-wide `tokio::sync::Mutex`: without it, concurrent first calls each spawn a daemon and each new daemon unlinks the previous one's socket on bind, orphaning the losers.

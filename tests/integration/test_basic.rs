@@ -397,6 +397,7 @@ async fn test_members_command_non_class_error() {
 
     let output = cmd.output().expect("failed to run tyf");
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "`members` on a non-class is a miss, got:\n{stderr}");
     // Should print an error about not being a class
     assert!(
         predicate::str::contains("not a class").eval(&stderr),
@@ -929,9 +930,9 @@ async fn test_find_nonexistent_symbol_returns_quickly() {
     let output = cmd.output().expect("failed to run tyf");
     let elapsed = start.elapsed();
 
-    // The command should succeed (exit 0) with no results
+    // A miss exits 1, as in grep
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "command failed: {stdout}");
+    assert_eq!(output.status.code(), Some(1), "`find` on a missing symbol should exit 1: {stdout}");
 
     // With rg early termination, this should complete well under 1 second.
     // Without it, the retry chain would take ~3 seconds.
@@ -1051,7 +1052,7 @@ async fn test_show_dotted_notation_nonexistent() {
 
     let output = cmd.output().expect("failed to run tyf");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "command failed: {stdout}");
+    assert_eq!(output.status.code(), Some(1), "`show` on a missing member should exit 1: {stdout}");
 
     // Should not find anything
     assert!(
@@ -1148,25 +1149,39 @@ async fn test_show_mixed_dotted_and_bare() {
 const DATABASE_GET_DATA_LINE: &str = "dotted_fixture.py:10:";
 const CACHE_GET_DATA_LINE: &str = "dotted_fixture.py:18:";
 
-/// Result of running `tyf <cmd> <token>`: exit code plus captured streams.
-struct DottedRun {
+/// Result of running `tyf`: exit code plus captured streams.
+struct TyfRun {
     success: bool,
     code: Option<i32>,
     stdout: String,
     stderr: String,
 }
 
-/// Run `tyf <cmd> <token>` against the workspace and capture its outcome.
-fn run_dotted(cmd_name: &str, token: &str) -> DottedRun {
-    let mut cmd = cargo_bin_cmd!("tyf");
-    cmd.arg("--workspace").arg(workspace_root()).arg(cmd_name).arg(token);
-    let output = cmd.output().expect("failed to run tyf");
-    DottedRun {
+/// Run `tyf --workspace <workspace> <args>` and capture its outcome.
+fn run_tyf(workspace: &Path, args: &[&str]) -> TyfRun {
+    run_tyf_with_stdin(workspace, args, "")
+}
+
+/// Like [`run_tyf`], with `stdin` piped to the process.
+fn run_tyf_with_stdin(workspace: &Path, args: &[&str], stdin: &str) -> TyfRun {
+    let output = cargo_bin_cmd!("tyf")
+        .arg("--workspace")
+        .arg(workspace)
+        .args(args)
+        .write_stdin(stdin)
+        .output()
+        .expect("failed to run tyf");
+    TyfRun {
         success: output.status.success(),
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
+}
+
+/// Run `tyf <cmd> <token>` against the repo workspace and capture its outcome.
+fn run_dotted(cmd_name: &str, token: &str) -> TyfRun {
+    run_tyf(&workspace_root(), &[cmd_name, token])
 }
 
 #[tokio::test]
@@ -1196,12 +1211,13 @@ async fn test_dotted_disambiguation_across_commands() {
 async fn test_dotted_nonexistent_member_clean_miss() {
     common::require_ty();
 
-    // Database.nope: valid container, missing member → clean miss, exit 0, no fallback.
+    // Database.nope: valid container, missing member → clean miss, exit 1, no fallback.
     for cmd_name in ["show", "find", "refs"] {
         let run = run_dotted(cmd_name, "Database.nope");
-        assert!(
-            run.success,
-            "`{cmd_name} Database.nope` should exit 0 (clean miss), got:\n{}",
+        assert_eq!(
+            run.code,
+            Some(1),
+            "`{cmd_name} Database.nope` should exit 1 (clean miss), got:\n{}",
             run.stdout
         );
         assert!(
@@ -1216,13 +1232,14 @@ async fn test_dotted_nonexistent_member_clean_miss() {
 async fn test_dotted_nonexistent_container_clean_miss() {
     common::require_ty();
 
-    // Nonesuch.get_data: missing container → clean miss, exit 0, no fallback to
+    // Nonesuch.get_data: missing container → clean miss, exit 1, no fallback to
     // the bare `get_data` that exists on Database/Cache.
     for cmd_name in ["show", "find", "refs"] {
         let run = run_dotted(cmd_name, "Nonesuch.get_data");
-        assert!(
-            run.success,
-            "`{cmd_name} Nonesuch.get_data` should exit 0 (clean miss), got:\n{}",
+        assert_eq!(
+            run.code,
+            Some(1),
+            "`{cmd_name} Nonesuch.get_data` should exit 1 (clean miss), got:\n{}",
             run.stdout
         );
         assert!(
@@ -1299,15 +1316,8 @@ async fn test_dotted_malformed_leading_trailing_dot() {
 /// clap's own usage errors exit 2 as well, but start with a lowercase `error: `,
 /// so the message check is what stops a typo in `args` from passing.
 fn assert_runtime_error(workspace: &Path, args: &[&str], detail: &str) {
-    let output = cargo_bin_cmd!("tyf")
-        .arg("--workspace")
-        .arg(workspace)
-        .args(args)
-        .output()
-        .expect("failed to run tyf");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "`{args:?}` should exit 2, stderr:\n{stderr}");
+    let TyfRun { code, stdout, stderr, .. } = run_tyf(workspace, args);
+    assert_eq!(code, Some(2), "`{args:?}` should exit 2, stderr:\n{stderr}");
     assert!(
         stderr.starts_with("Error: ") && stderr.contains(detail),
         "`{args:?}` should report a runtime error about {detail}, got:\n{stderr}"
@@ -1335,4 +1345,275 @@ fn test_nonexistent_workspace_is_a_runtime_error_exit_2() {
     let dir = tempfile::tempdir().expect("tempdir");
     let workspace = dir.path().join("no-such-workspace");
     assert_runtime_error(&workspace, &["find", "hello_world"], "workspace path");
+}
+
+// ---------------------------------------------------------------------------
+// Misses exit 1, as in grep
+// ---------------------------------------------------------------------------
+
+/// A name ty's fuzzy search matches nothing for; shorter ones match loosely.
+const NO_SUCH_SYMBOL: &str = "this_symbol_absolutely_does_not_exist_xyz_12345";
+
+/// Run `tyf` in `workspace` and assert its exact exit code.
+fn assert_exit(workspace: &Path, args: &[&str], expected: i32) -> TyfRun {
+    let run = run_tyf(workspace, args);
+    assert_eq!(
+        run.code,
+        Some(expected),
+        "`{args:?}` should exit {expected}\nstdout:\n{}\nstderr:\n{}",
+        run.stdout,
+        run.stderr
+    );
+    run
+}
+
+/// Assert that `run` reports `symbol` as missing, on the stream `cmd_name` uses,
+/// and not as an error.
+fn assert_reports_miss(run: &TyfRun, cmd_name: &str, symbol: &str) {
+    let (stream, expected) = if cmd_name == "members" {
+        (&run.stderr, format!("No symbol '{symbol}' found in the project.\n"))
+    } else {
+        (&run.stdout, format!("No results found for: '{symbol}'"))
+    };
+    assert!(stream.contains(&expected), "`{cmd_name}` should report {symbol}, got:\n{stream}");
+    assert!(
+        !run.stderr.contains("Error:"),
+        "`{cmd_name}` miss is not an error, got:\n{}",
+        run.stderr
+    );
+}
+
+/// A throwaway Python project holding one file.
+fn temp_project(file_name: &str, source: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("pyproject.toml"), "[project]\nname = \"t\"\nversion = \"0\"\n")
+        .expect("write pyproject.toml");
+    std::fs::write(dir.path().join(file_name), source).expect("write Python file");
+    dir
+}
+
+#[tokio::test]
+async fn test_miss_exits_1() {
+    common::require_ty();
+
+    let fixture = fixture_path();
+    let fixture = fixture.to_str().expect("utf-8 path");
+    for cmd_name in ["find", "show", "refs", "members"] {
+        let run = assert_exit(&workspace_root(), &[cmd_name, "nope_zz"], 1);
+        assert_reports_miss(&run, cmd_name, "nope_zz");
+
+        let run = assert_exit(&workspace_root(), &[cmd_name, "nope_zz", "--file", fixture], 1);
+        assert_reports_miss(&run, cmd_name, "nope_zz");
+    }
+}
+
+#[tokio::test]
+async fn test_find_fuzzy_miss_exits_1() {
+    common::require_ty();
+
+    for symbol in [NO_SUCH_SYMBOL, "Database.zzz"] {
+        let run = assert_exit(&workspace_root(), &["find", "--fuzzy", symbol], 1);
+        assert_eq!(run.stdout, format!("No results found matching '{symbol}'\n"));
+        assert_eq!(run.stderr, "", "`find --fuzzy {symbol}` should not write to stderr");
+    }
+
+    assert_exit(&workspace_root(), &["find", "--fuzzy", "Database.get"], 0);
+    for symbols in [[NO_SUCH_SYMBOL, "hello_world"], ["hello_world", NO_SUCH_SYMBOL]] {
+        let args = ["find", "--fuzzy", symbols[0], symbols[1]];
+        let run = assert_exit(&workspace_root(), &args, 0);
+        assert!(
+            run.stdout.contains(&format!("No results found matching '{NO_SUCH_SYMBOL}'")),
+            "`{args:?}` should still report the miss, got:\n{}",
+            run.stdout
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_refs_position_without_references_exits_1() {
+    common::require_ty();
+
+    // Line 2, column 1 is indentation: a valid position with no symbol on it.
+    let fixture = fixture_path();
+    let fixture = fixture.to_str().expect("utf-8 path");
+    let position = format!("{fixture}:2:1");
+    let explicit = ["refs", "--file", fixture, "--line", "2", "--column", "1"];
+    for args in [&["refs", position.as_str()][..], &explicit[..]] {
+        let run = assert_exit(&workspace_root(), args, 1);
+        assert_reports_miss(&run, "refs", &position);
+    }
+}
+
+/// The "Found N" count leaves test references out, so a symbol that lives in a
+/// test file prints 0 there and is a hit all the same.
+#[tokio::test]
+async fn test_refs_only_in_tests_is_a_hit() {
+    common::require_ty();
+
+    let project =
+        temp_project("test_lib.py", "def helper_in_test():\n    return 1\n\n\nhelper_in_test()\n");
+    let file = project.path().join("test_lib.py");
+    let file = file.to_str().expect("utf-8 temp path");
+    let position = format!("{file}:1:5");
+
+    let routes = [
+        &["refs", "helper_in_test"][..],
+        &["refs", position.as_str()][..],
+        &["refs", "--file", file, "--line", "1", "--column", "5"][..],
+    ];
+    for route in routes {
+        let hidden = assert_exit(project.path(), route, 0);
+        assert!(
+            hidden.stdout.contains("Found 0 reference(s)")
+                && hidden.stdout.contains("Test references: 2 (use --tests/-t to show)"),
+            "`{route:?}` should only hint at the test references, got:\n{}",
+            hidden.stdout
+        );
+
+        let shown = assert_exit(project.path(), &[route, &["--tests"]].concat(), 0);
+        assert!(
+            shown.stdout.contains("Test references (2):"),
+            "`{route:?} --tests` should list the test references, got:\n{}",
+            shown.stdout
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_batch_exits_1_only_when_every_query_missed() {
+    common::require_ty();
+
+    for (cmd_name, hit) in [
+        ("find", "hello_world"),
+        ("show", "hello_world"),
+        ("refs", "hello_world"),
+        ("members", "Database"),
+    ] {
+        let run = assert_exit(&workspace_root(), &[cmd_name, "nope_yy", "nope_zz"], 1);
+        assert_reports_miss(&run, cmd_name, "nope_yy");
+        assert_reports_miss(&run, cmd_name, "nope_zz");
+
+        for symbols in [[hit, "nope_zz"], ["nope_zz", hit]] {
+            let args = [cmd_name, symbols[0], symbols[1]];
+            let run = assert_exit(&workspace_root(), &args, 0);
+            assert_reports_miss(&run, cmd_name, "nope_zz");
+            assert!(
+                run.stdout.contains(hit),
+                "`{args:?}` should still print {hit}, got:\n{}",
+                run.stdout
+            );
+        }
+    }
+
+    // A non-class and a missing name are both misses for `members`.
+    assert_exit(&workspace_root(), &["members", "hello_world", "nope_zz"], 1);
+}
+
+/// A failing query makes the whole call a runtime error, never a miss.
+#[tokio::test]
+async fn test_batch_with_an_unreadable_file_is_not_a_miss() {
+    common::require_ty();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("missing.py");
+    let missing = missing.to_str().expect("utf-8 temp path");
+    for cmd_name in ["find", "show", "refs", "members"] {
+        let args = [cmd_name, "nope_zz", "hello_world", "--file", missing];
+        assert_runtime_error(&workspace_root(), &args, "missing.py");
+    }
+}
+
+#[tokio::test]
+async fn test_refs_stdin_exit_codes() {
+    common::require_ty();
+
+    for (stdin, expected) in
+        [("nope_yy\nnope_zz\n", 1), ("nope_zz\nhello_world\n", 0), ("hello_world\nnope_zz\n", 0)]
+    {
+        let run = run_tyf_with_stdin(&workspace_root(), &["refs", "--stdin"], stdin);
+        assert_eq!(run.code, Some(expected), "`refs --stdin` with {stdin:?}:\n{}", run.stdout);
+        assert_reports_miss(&run, "refs", "nope_zz");
+    }
+
+    // No input at all is a bad call, not a miss.
+    assert_runtime_error(&workspace_root(), &["refs", "--stdin"], "Provide symbol names");
+}
+
+#[tokio::test]
+async fn test_members_class_without_members_is_a_hit() {
+    common::require_ty();
+
+    let project = temp_project("lib.py", "class Empty:\n    pass\n");
+    let run = assert_exit(project.path(), &["members", "Empty"], 0);
+    assert!(
+        run.stdout.contains("(no public members)"),
+        "`members Empty` should say the class is empty, got:\n{}",
+        run.stdout
+    );
+}
+
+/// `find` falls back to fuzzy matching for bare names; `show` and `refs` do not.
+#[tokio::test]
+async fn test_fuzzy_fallback_is_a_hit_for_find() {
+    common::require_ty();
+
+    let project = temp_project("lib.py", "def never_used():\n    return 1\n");
+    let run = assert_exit(project.path(), &["find", "never_use"], 0);
+    assert!(run.stdout.contains("lib.py:1:"), "`find never_use` got:\n{}", run.stdout);
+
+    for cmd_name in ["show", "refs"] {
+        let run = assert_exit(project.path(), &[cmd_name, "never_use"], 1);
+        assert_reports_miss(&run, cmd_name, "never_use");
+    }
+
+    // Defined but never used: a definition is enough for `show`.
+    assert_exit(project.path(), &["show", "never_used"], 0);
+}
+
+#[tokio::test]
+async fn test_miss_exit_code_is_the_same_in_every_format() {
+    common::require_ty();
+
+    for format in ["human", "json", "csv", "paths"] {
+        for (cmd_name, hit) in [
+            ("find", "hello_world"),
+            ("show", "hello_world"),
+            ("refs", "hello_world"),
+            ("members", "Database"),
+        ] {
+            assert_exit(&workspace_root(), &["--format", format, cmd_name, "nope_zz"], 1);
+            assert_exit(&workspace_root(), &["--format", format, cmd_name, hit], 0);
+        }
+    }
+
+    // The CSV miss is only a header, so the code cannot come from the text.
+    let run = assert_exit(&workspace_root(), &["--format", "csv", "refs", "nope_zz"], 1);
+    assert_eq!(run.stdout.trim_end(), "file,line,column,context,test");
+}
+
+#[tokio::test]
+async fn test_debug_log_path_is_printed_on_a_miss() {
+    common::require_ty();
+
+    let run = assert_exit(&workspace_root(), &["--debug", "find", "nope_zz"], 1);
+    assert_reports_miss(&run, "find", "nope_zz");
+    let log_path = run
+        .stderr
+        .strip_prefix("Debug log: ")
+        .unwrap_or_else(|| panic!("stderr should be the log path only, got:\n{}", run.stderr))
+        .trim_end();
+    assert!(Path::new(log_path).is_file(), "debug log should exist at {log_path}");
+    std::fs::remove_file(log_path).expect("remove debug log");
+}
+
+/// `list` is not a lookup: an empty outline is an answer, not a miss.
+#[tokio::test]
+async fn test_list_on_an_empty_file_still_exits_0() {
+    common::require_ty();
+
+    let project = temp_project("empty.py", "");
+    let file = project.path().join("empty.py");
+    let file = file.to_str().expect("utf-8 temp path");
+    let run = assert_exit(project.path(), &["list", file], 0);
+    assert!(run.stdout.contains("No symbols found in"), "`list` got:\n{}", run.stdout);
 }

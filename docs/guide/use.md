@@ -32,8 +32,11 @@ at once are fine: `tyf find a b c`.
 
 The default output is condensed for agents. `--format json` gives
 structured output, `--format paths` bare file:line locations. `--file
-<path>` narrows a symbol lookup to one file. A symbol that does not exist
-is reported on stderr with exit code 0: a clean miss, not an error.
+<path>` narrows a symbol lookup to one file.
+
+Looking up a symbol that does not exist exits 1, as in grep: a clean miss,
+not a failure. With several names, only if all of them miss. `calls` and
+`list` exit 0 on an empty result. Errors and bad invocations exit 2.
 
 ## If something is off
 

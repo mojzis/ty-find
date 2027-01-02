@@ -131,7 +131,7 @@ Three differences from the CLI are worth knowing:
 { "symbols": ["Calculator.add"] }
 ```
 
-Module-qualified names (`module.func`) and nested paths (`Outer.Inner.method`) are not supported. A token with 2+ dots, a leading dot, or a trailing dot is a tool error (`isError: true`) carrying the same message the CLI prints. A well-formed query that simply matches nothing is a normal success result with the "not found" text — the same distinction the CLI draws between exit 2 and exit 0.
+Module-qualified names (`module.func`) and nested paths (`Outer.Inner.method`) are not supported. A token with 2+ dots, a leading dot, or a trailing dot is a tool error (`isError: true`) carrying the same message the CLI prints. A well-formed query that simply matches nothing is a normal success result with the "not found" text — the same distinction the CLI draws between exit 2 and exit 1.
 
 ## Output
 

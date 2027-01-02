@@ -82,7 +82,7 @@ Limitations:
   stderr and exits nonzero (it does not attempt a lookup). The same applies to a
   leading or trailing dot (`.foo`, `foo.`).
 - A valid dotted query that matches nothing (e.g. `Database.nope` or
-  `Nonesuch.get_data`) is a normal "not found" and exits 0 — there is no
+  `Nonesuch.get_data`) is a normal "not found" and exits 1 — there is no
   fallback to the bare member or container name.
 - No inherited-member resolution: only members defined directly on the class are
   matched (same limitation as [`members`](members.md)).
@@ -96,6 +96,11 @@ type annotation as written in source (e.g. `def build(self) -> pa.Table`). Only
 the source file is read, so this works without the project's dependencies
 installed. A symbol with no source annotation is marked `(unannotated)` rather
 than `Unknown`.
+
+## Exit code
+
+A name that matches nothing, bare or dotted, exits 1. With several names, the
+exit code is 1 only if all of them miss. See [Exit codes](overview.md#exit-codes).
 
 ## See also
 

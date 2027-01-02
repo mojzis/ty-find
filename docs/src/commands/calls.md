@@ -6,7 +6,7 @@ Outgoing replaces a chain of file reads when following a code path. Incoming com
 
 Use `Class.member` dotted notation (one level only) to narrow to a specific class member. Module-qualified names (`module.func`) and nested paths (`Outer.Inner.method`) are not supported; using 2+ dots is a usage error.
 
-Requires a `ty` with call-hierarchy support (**ty 0.0.41 or newer**). On an older `ty` the command exits **3** with a message naming the installed version — a distinct code from "symbol not found" (which exits 0) and from a usage error (2).
+Requires a `ty` with call-hierarchy support (**ty 0.0.41 or newer**). On an older `ty` the command exits **3** with a message naming the installed version — a distinct code from a usage or runtime error (2) and from "symbol not found", which for `calls` is an empty result and exits 0. `find`, `show`, `refs` and `members` exit 1 there instead (see [Exit codes](overview.md#exit-codes)).
 
 Examples:
   tyf calls process_order                 # what it calls, 2 levels deep
@@ -136,14 +136,14 @@ so the walk suppresses repetition rather than reproducing it:
 `Class.member` narrows to a member of a specific class (the container is
 resolved first, then its members), disambiguating a method name that exists on
 several classes. Semantics and limits are identical to `show`, `find`, and
-`refs`:
+`refs`, except for the exit code when nothing matches:
 
 - **One level only** — `Outer.Inner.method` is not supported.
 - **Module-qualified names (`module.func`) are not supported.**
 - **2+ dots is a usage error** (stderr message + nonzero exit); so is a leading
   or trailing dot (`.foo`, `foo.`).
-- A valid dotted query matching nothing exits 0 (normal "not found") with no
-  fallback.
+- A valid dotted query matching nothing exits 0 with no fallback. The same query
+  exits 1 in `show`, `find`, and `refs`.
 
 ## Limitations
 

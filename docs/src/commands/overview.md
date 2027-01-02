@@ -35,7 +35,7 @@ tyf [OPTIONS] <COMMAND>
 | `0` | Success — including a well-formed query that matched nothing ("not found" is a normal result, not an error) |
 | `1` | Runtime error (daemon unreachable, unreadable file, `ty` not installed) |
 | `2` | Usage error (malformed invocation, e.g. 2+ dots in a dotted symbol) |
-| `3` | The installed `ty` lacks a capability the command needs (see [calls](calls.md)) |
+| `3` | The installed `ty` lacks a capability the command needs (see [calls](calls.md) and [subs](subs.md)) |
 
 ## Commands
 
@@ -53,6 +53,9 @@ tyf [OPTIONS] <COMMAND>
 
 **[calls](calls.md)**
 : Call tree of a symbol: what it calls (`--in` for what calls it)
+
+**[subs](subs.md)**
+: Subclass tree of a class (`--up` for what it inherits from)
 
 **[list](list.md)**
 : All functions, classes, and variables defined in a file

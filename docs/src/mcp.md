@@ -101,7 +101,7 @@ If the harness does not spawn the server in your project directory, add the work
 
 ## Tools
 
-One tool per lookup command, with the same parameters and the same semantics. [`calls`](commands/calls.md) has no tool yet — it is gated on `ty` 0.0.41 or newer, so it stays CLI-only until that floor is the norm.
+One tool per lookup command, with the same parameters and the same semantics. [`calls`](commands/calls.md) and [`subs`](commands/subs.md) have no tool yet — they need `ty` 0.0.41 and 0.0.20 or newer, above the oldest version tyf supports, so they stay CLI-only for now.
 
 | Tool | Parameters | CLI equivalent |
 |------|-----------|----------------|

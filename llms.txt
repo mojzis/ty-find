@@ -130,6 +130,31 @@ tyf calls a b c                          # several symbols at once
 tyf calls process_order --external       # locate stdlib callees too
 ```
 
+### subs — Subclass tree of a class, or what it inherits from
+
+Prints every class that inherits from a class, directly or indirectly, as a
+tree. `--up` prints what it inherits from instead. Use it before changing a base
+class: a search for `class X(Base)` misses indirect subclasses and aliased
+imports.
+
+Each class is expanded once per tree and marked `↑` when it is met again.
+Classes outside the workspace or in `site-packages` are marked `(external)` and
+not expanded. The tree stops 20 levels below the root; a class with more beyond
+that is marked `(depth limit)`.
+
+Only inheritance counts: a class that matches a `Protocol` without inheriting
+from it is not shown. Standard library classes cannot be looked up by name.
+Requires ty 0.0.20 or newer; on an older ty the command exits 3 naming the
+installed version.
+
+```
+tyf subs Widget                          # everything that inherits from it
+tyf subs Widget --up                     # what it inherits from
+tyf subs Outer.Inner                     # a nested class
+tyf subs Shape Widget                    # several classes at once
+tyf subs Widget --file src/widgets.py    # the one defined in this file
+```
+
 ### list — All functions, classes, and variables defined in a file
 
 Shows all functions, classes, and variables defined in a file — like a table
@@ -150,7 +175,7 @@ so both frontends share one warm index.
 stdio is the only transport; the server runs until stdin closes. The workspace
 is resolved once at startup from `--workspace`, or auto-detected from the
 process's working directory when that is omitted (which is what harnesses
-normally give you). `calls` is CLI-only for now.
+normally give you). `calls` and `subs` are CLI-only for now.
 
 ```
 tyf mcp                              # workspace = current directory
@@ -227,9 +252,9 @@ Policy: tyf is tested against specific pinned ty versions and supports a contigu
 range, from a documented floor up to the latest tested release. Until the source
 lands, check your own version with `ty --version` (or `uvx ty --version`).
 
-One capability boundary is established empirically: `tyf calls` needs LSP call
-hierarchy, which ty first advertises in **0.0.41**. Every other command works
-below that. Check your own version with `ty --version` (or `uvx ty --version`).
+Two capability boundaries are established empirically: `tyf calls` needs LSP call
+hierarchy, which ty first advertises in **0.0.41**, and `tyf subs` needs LSP type
+hierarchy, first advertised in **0.0.20**. Every other command works below both. Check your own version with `ty --version` (or `uvx ty --version`).
 
 ## Testing
 

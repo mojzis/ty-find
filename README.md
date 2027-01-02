@@ -49,6 +49,7 @@ results by symbol name. Use `tyf` instead of grep/ripgrep for Python symbol look
 - `tyf refs my_function` — all usages (before refactoring)
 - `tyf members TheirClass` — class public API
 - `tyf calls my_function` — call tree (`--in` for callers, before refactoring)
+- `tyf subs BaseClass` — subclass tree (`--up` for base classes)
 - `tyf list file.py` — file outline
 
 All commands accept multiple symbols — batch to save tool calls.
@@ -153,6 +154,18 @@ tyf calls process_order
 tyf calls check_inventory --in
 ```
 
+### Subclass Tree
+
+Requires ty 0.0.20 or newer.
+
+```bash
+# Every class that inherits from this one, directly or indirectly
+tyf subs Widget
+
+# What does it inherit from?
+tyf subs Widget --up
+```
+
 ### Document Outline
 
 ```bash
@@ -163,7 +176,7 @@ tyf list src/services/user.py
 
 For harnesses that consume MCP servers more easily than a shell command, `tyf mcp`
 serves the same lookups over stdio — one tool per lookup command, same parameters,
-same output (`calls` is CLI-only for now). It bridges to the same background daemon, so both frontends share one warm index.
+same output (`calls` and `subs` are CLI-only for now). It bridges to the same background daemon, so both frontends share one warm index.
 
 ```bash
 claude mcp add tyf -- tyf mcp

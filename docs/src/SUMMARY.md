@@ -17,6 +17,7 @@
 - [refs](commands/refs.md)
 - [members](commands/members.md)
 - [calls](commands/calls.md)
+- [subs](commands/subs.md)
 - [list](commands/list.md)
 - [mcp](commands/mcp.md)
 - [daemon](commands/daemon.md)

@@ -245,7 +245,9 @@ mod tests {
     #[test]
     fn use_covers_every_public_command_and_isolates_daemon_advice() {
         let text = Page::Use.text();
-        for cmd in ["tyf find", "tyf refs", "tyf show", "tyf members", "tyf calls", "tyf list"] {
+        for cmd in
+            ["tyf find", "tyf refs", "tyf show", "tyf members", "tyf calls", "tyf subs", "tyf list"]
+        {
             assert!(text.contains(cmd), "use guide should cover `{cmd}`");
         }
         for flag in ["--format json", "--fuzzy"] {

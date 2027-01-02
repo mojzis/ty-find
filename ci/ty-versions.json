@@ -29,7 +29,7 @@
   },
 
   "matrix": {
-    "_comment": "Curated subset run by CI on every push/PR (NOT the full sweep). 'blocking' = floor + middle versions (0.0.18 is the repo's uv.lock pin); a regression here fails the PR. 'non_blocking' = latest (1.0.0) plus 0.0.49, the last 0.0.x version vetted with repeated cold reruns; both are new enough to run the calls suite and run with continue-on-error so a fresh ty release pings us without blocking unrelated PRs. The nightly drift job samples a random version from 'supported'. Promote a version from non_blocking to blocking once it is vetted.",
+    "_comment": "Curated subset run by CI on every push/PR (NOT the full sweep). 'blocking' = floor + middle versions (0.0.18 is the repo's uv.lock pin); a regression here fails the PR. 'non_blocking' = latest (1.0.0) plus 0.0.49, the last 0.0.x version vetted with repeated cold reruns; both are new enough to run the calls suite (the subs suite also runs for real on the blocking 0.0.33) and run with continue-on-error so a fresh ty release pings us without blocking unrelated PRs. The nightly drift job samples a random version from 'supported'. Promote a version from non_blocking to blocking once it is vetted.",
     "blocking": ["0.0.15", "0.0.18", "0.0.33"],
     "non_blocking": ["0.0.49", "1.0.0"]
   }

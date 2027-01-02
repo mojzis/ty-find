@@ -38,8 +38,8 @@ Hence the capability gate in the client and the version gate in the integration
 tests — `tyf calls` is the first command that genuinely needs a newer `ty` than
 the floor. See the `TODO` at the capability check in `src/lsp/client.rs`.
 
-`typeHierarchyProvider` is advertised across the whole range, but type hierarchy
-is explicitly out of scope for this work.
+`typeHierarchyProvider` starts at `0.0.20` (see [`TY_VERSIONS.md`](TY_VERSIONS.md)).
+Type hierarchy is explicitly out of scope for this work.
 
 ## Response shapes (as observed, `ty 0.0.73`)
 

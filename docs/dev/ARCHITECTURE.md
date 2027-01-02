@@ -12,15 +12,16 @@
 - `pyproject.toml` uses maturin backend (`bindings = "bin"`) to package the Rust binary as a Python wheel
 
 **Command Processing**:
-- Main commands: `show` (all-in-one), `find` (definitions), `refs` (references), `members` (class interface), `calls` (call hierarchy), `list` (file outline)
+- Main commands: `show` (all-in-one), `find` (definitions), `refs` (references), `members` (class interface), `calls` (call hierarchy), `subs` (type hierarchy), `list` (file outline)
 - `find` supports `--fuzzy` for partial/prefix matching via workspace symbols
-- `find`, `show`, `refs`, `members`, and `calls` accept multiple symbols in one call to reduce tool invocations (results grouped by symbol)
+- `find`, `show`, `refs`, `members`, `calls`, and `subs` accept multiple symbols in one call to reduce tool invocations (results grouped by symbol)
 - `calls` walks the call graph entirely in the daemon (`CallWalker` in `src/daemon/server.rs`) and returns a finished tree; the CLI issues one RPC, never per-level requests. Depth is capped there, not in the CLI
+- `subs` does the same for the type hierarchy (`TypeWalker` in `src/daemon/type_walk.rs`). The walker gets its LSP step as a function, so its unit tests run on an in-memory graph. Names are resolved by symbol kind (`find_definitions` in `src/commands.rs`), not by text, and the RPC is sent even when nothing resolved, so the capability gate always runs
 - `SymbolFinder` does text-based symbol matching with whole-word detection
 - `OutputFormatter` supports multiple formats: human, JSON, CSV, paths-only
 
 **Two frontends, one bridge**:
-- The CLI and the MCP server (`tyf mcp`, `src/mcp/`) are peers. Both parse a request, call the same `handle_*_command` in `src/commands.rs`, and render the result; neither does LSP work of its own. The MCP surface covers the five lookup commands; `calls` is CLI-only while it remains gated on `ty >= 0.0.41`.
+- The CLI and the MCP server (`tyf mcp`, `src/mcp/`) are peers. Both parse a request, call the same `handle_*_command` in `src/commands.rs`, and render the result; neither does LSP work of its own. The MCP surface covers the five lookup commands; `calls` and `subs` are CLI-only while they need a `ty` above the floor (`0.0.41` and `0.0.20`).
 - Command handlers return a `CommandOutput { stdout, stderr }` rather than printing. The CLI calls `emit()`; the MCP bridge calls `combined()` and returns it as text content. There is one renderer, so tool output is byte-identical (modulo trailing whitespace) to `tyf --detail condensed --color never`.
 - The MCP server adds no daemon-side logic, no retries, and no protocol of its own: it is stdio in, existing daemon RPC out. One warm index serves both frontends.
 - `tyf mcp` owns stdout for the JSON-RPC stream, so nothing else may write there — `--verbose` logging is routed to stderr for that subcommand.
@@ -28,7 +29,7 @@
 
 **ty capability gating**:
 - `tyf` binds to whatever `ty` is installed, and `ty` is `0.0.x`. Where a feature is not present across the whole supported range, the LSP client records the relevant `initialize` capability and the daemon returns a structured error rather than an empty result — an empty result is indistinguishable from a legitimate "nothing found".
-- Today this applies to three features, each gated on its own capability: `callHierarchyProvider` (`ty >= 0.0.41`), which gates `calls`; `typeHierarchyProvider` (`ty >= 0.0.20`), which gates the `type_hierarchy` daemon RPC; and `implementationProvider` (`ty >= 0.0.64`), which gates the `implementation` daemon RPC. No command uses the last two yet. See `docs/dev/TY_VERSIONS.md` and `docs/dev/call-hierarchy-spike.md`.
+- Today this applies to three features, each gated on its own capability: `callHierarchyProvider` (`ty >= 0.0.41`), which gates `calls`; `typeHierarchyProvider` (`ty >= 0.0.20`), which gates `subs`; and `implementationProvider` (`ty >= 0.0.64`), which gates the `implementation` daemon RPC. No command uses `implementation` yet. See `docs/dev/TY_VERSIONS.md` and `docs/dev/call-hierarchy-spike.md`.
 - The gate is the advertised capability, never a version comparison. The minimum versions only appear in error messages.
 
 **Concurrency rule — daemon handles all parallelism**:

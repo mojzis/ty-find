@@ -17,6 +17,8 @@ at once are fine: `tyf find a b c`.
   `--all` includes private and dunder members.
 - `tyf calls <name>`: what it calls, as a tree. `--in` for who calls it.
   `--depth N` (default 2, max 5). Needs ty 0.0.41 or newer.
+- `tyf subs <Class>`: every class that inherits from it, as a tree. `--up`
+  for what it inherits from. Needs ty 0.0.20 or newer.
 - `tyf list <file.py>`: everything defined in one file, a table of contents.
 
 ## Which one
@@ -26,6 +28,7 @@ at once are fine: `tyf find a b c`.
 - Safe to change or delete? `refs`, then `calls --in`.
 - What does it do, transitively? `calls`.
 - What does this class expose? `members`.
+- What breaks if I change this base class? `subs`.
 - What is in this file? `list`.
 
 ## Output

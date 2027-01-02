@@ -219,6 +219,7 @@ Available RPC methods:
 | `inspect` | Combined hover + references (definitions resolved client-side via workspace symbols) |
 | `members` | Public interface of a class |
 | `call_hierarchy` | Walk the call graph from one or more positions, recursively (the whole tree is built daemon-side) |
+| `type_hierarchy` | Walk the subclasses or base classes of one or more classes, recursively (the whole tree is built daemon-side) |
 | `diagnostics` | Type errors in a file |
 
 ### Daemon ↔ ty LSP: LSP protocol over stdin/stdout

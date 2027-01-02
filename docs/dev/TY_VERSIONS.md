@@ -185,6 +185,11 @@ Instead:
   `calls` suite (it prints why). To exercise it locally, install a newer `ty`:
   `uv pip install "ty>=0.0.41" --reinstall`.
 
+`tests/integration/test_subs.rs` works the same way with
+`common::has_type_hierarchy`: it skips below `0.0.20`, so on the blocking
+`0.0.15` and `0.0.18` jobs and with the `uv.lock` pin, and runs for real on the
+blocking `0.0.33` job and everything newer.
+
 Whether to raise the floor — or promote a `>= 0.0.41` version to the blocking
 matrix so `calls` is gated on every PR — is a call for the version-floor task;
 there is a `TODO` pointing here at the capability check in `src/lsp/client.rs`.
@@ -220,15 +225,15 @@ needs **no change in `tyf`**.
 ### Server capabilities added since the floor
 
 Diffing the `initialize` result across versions shows what `ty` has added
-since the floor. Apart from call hierarchy, none of it is needed by today's
-commands. Type hierarchy and implementation lookup are wired into the daemon
-behind capability gates (see Phase 5) but no command uses them yet; the rest
-are options for new commands.
+since the floor. Today's commands use call hierarchy (`calls`) and type
+hierarchy (`subs`). Implementation lookup is wired into the daemon behind a
+capability gate (see Phase 5) but no command uses it yet; the rest are options
+for new commands.
 
 | capability | `0.0.18` | `0.0.49` | `0.0.73` | `1.0.0` | probed at `1.0.0` |
 |---|---|---|---|---|---|
 | `callHierarchyProvider` | – | yes | yes | yes | used by `tyf calls`, from `0.0.41` |
-| `typeHierarchyProvider` | – | yes | yes | yes | daemon RPC `type_hierarchy`, from `0.0.20`; `subtypes` of `Widget` → `Button`, `TextInput`; `supertypes` → `ABC` (in typeshed) |
+| `typeHierarchyProvider` | – | yes | yes | yes | used by `tyf subs`, from `0.0.20`; `subtypes` of `Widget` → `Button`, `TextInput`; `supertypes` → `ABC` (in typeshed) |
 | `implementationProvider` | – | – | yes | yes | daemon RPC `implementation`, from `0.0.64`; on `Shape` → `Shape`, `Circle`, `Rectangle`; on `Shape.area` → the base method and both overrides |
 | `renameProvider` (with `prepareProvider`) | yes | yes | yes | yes | not probed |
 | `workspace.fileOperations.willRename` | – | – | – | yes | not probed (import rewrites on file/folder move) |
@@ -266,6 +271,18 @@ checked to match in each run.
 Every version listed was run; none failed to install or start. Versions that
 are not listed were not probed, so the boundaries assume a capability does not
 disappear again between two probed versions.
+
+**Behavior differences found while building `subs`** (through `tyf`, on small
+scratch projects):
+
+- Before `0.0.85`, `typeHierarchy/subtypes` leaves out classes defined in a
+  directory without `__init__.py`. `0.0.84` does, `0.0.85` does not. Their
+  supertypes are reported on every version tried (`0.0.20`, `0.0.33`).
+- For a class under `@print`, `prepareTypeHierarchy` at `1.0.0` returns
+  `NoneType`, the type of the decorated name. At `0.0.20` it returns the class.
+  The daemon drops an item that is not at the queried position.
+- A request can fail with `-32801 content modified` when a document is opened
+  while it runs (seen at `0.0.33`). The LSP client sends it again.
 
 As with call hierarchy, the gate reads the advertised capability, never the
 version number; the minimum versions appear only in the error message and in the

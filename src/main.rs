@@ -74,9 +74,9 @@ async fn main() {
     }
 
     if let Err(e) = result {
-        // A usage error (2) and a capability the installed ty lacks (3) each get
-        // their own exit code, so a caller can tell a bad invocation and
-        // "upgrade ty" apart from a clean "not found" (which exits 0).
+        // Usage and runtime errors both exit 2; a capability the installed ty
+        // lacks exits 3, so a caller can tell "upgrade ty" apart from them and
+        // from a clean "not found" (which exits 0).
         let report = classify_error(&e);
         eprintln!("{}", styler.error(&report.message));
         #[allow(clippy::exit)]
@@ -107,7 +107,7 @@ fn print_guide(page: Option<guide::Page>) {
     if let Err(e) = std::io::Write::write_all(&mut stdout, text.as_bytes()) {
         eprintln!("Error: failed to write guide: {e}");
         #[allow(clippy::exit)]
-        std::process::exit(1);
+        std::process::exit(2);
     }
 }
 

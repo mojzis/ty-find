@@ -248,9 +248,9 @@ fn dotted_usage_message(token: &str) -> String {
 
 /// A usage error: a malformed invocation (as opposed to a clean "not found").
 ///
-/// `main` prints the message verbatim to stderr and exits with a distinct
-/// nonzero code, so callers can tell a bad invocation apart from a query that
-/// simply matched nothing (which exits 0).
+/// `main` prints the message verbatim to stderr and exits 2. Runtime errors exit
+/// 2 as well; the missing `Error: ` prefix tells them apart. A query that simply
+/// matched nothing exits 0.
 #[derive(Debug)]
 pub struct UsageError(pub String);
 

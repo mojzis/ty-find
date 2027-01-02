@@ -188,3 +188,19 @@ fn ty_find_binary_forwards_exit_codes() {
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("no-such-page"), "stderr should name the bad page:\n{err}");
 }
+
+/// `/dev/full` fails every write with ENOSPC.
+#[cfg(target_os = "linux")]
+#[test]
+fn guide_write_failure_exits_2() {
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("open /dev/full");
+    let output = Command::new(cargo_bin("tyf"))
+        .arg("guide")
+        .stdout(full)
+        .output()
+        .expect("failed to run tyf");
+
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr:\n{err}");
+    assert!(err.starts_with("Error: failed to write guide: "), "got:\n{err}");
+}

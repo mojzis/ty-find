@@ -4,7 +4,7 @@ mod common;
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 
 /// Path to the shared test fixture at the repo root.
@@ -1254,14 +1254,15 @@ async fn test_dotted_fuzzy_prefix_member_exact_container() {
 async fn test_dotted_multi_dot_unsupported() {
     common::require_ty();
 
-    // 2+ dots → usage error: a distinct nonzero exit code (2) + exact stderr message.
+    // 2+ dots → usage error: exit code 2, and the message is what tells it apart
+    // from a runtime error, which also exits 2.
     for cmd_name in ["show", "find", "refs"] {
         let run = run_dotted(cmd_name, "a.b.c");
         assert!(!run.success, "`{cmd_name} a.b.c` should exit nonzero");
         assert_eq!(
             run.code,
             Some(2),
-            "`{cmd_name} a.b.c` should use the distinct usage-error exit code 2 (not 1, not 0)"
+            "`{cmd_name} a.b.c` should use the usage-error exit code 2 (not 1, not 0)"
         );
         assert!(
             run.stderr.contains("a.b.c") && run.stderr.contains("one level only"),
@@ -1286,4 +1287,52 @@ async fn test_dotted_malformed_leading_trailing_dot() {
             run.stderr
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime errors exit 2, as in grep
+// ---------------------------------------------------------------------------
+
+/// Assert that `tyf --workspace <workspace> <args>` fails as a runtime error:
+/// exit code 2, nothing on stdout, and an `Error: ` message containing `detail`.
+///
+/// clap's own usage errors exit 2 as well, but start with a lowercase `error: `,
+/// so the message check is what stops a typo in `args` from passing.
+fn assert_runtime_error(workspace: &Path, args: &[&str], detail: &str) {
+    let output = cargo_bin_cmd!("tyf")
+        .arg("--workspace")
+        .arg(workspace)
+        .args(args)
+        .output()
+        .expect("failed to run tyf");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "`{args:?}` should exit 2, stderr:\n{stderr}");
+    assert!(
+        stderr.starts_with("Error: ") && stderr.contains(detail),
+        "`{args:?}` should report a runtime error about {detail}, got:\n{stderr}"
+    );
+    assert!(stdout.is_empty(), "`{args:?}` should print nothing to stdout, got:\n{stdout}");
+}
+
+#[tokio::test]
+async fn test_missing_file_is_a_runtime_error_exit_2() {
+    common::require_ty();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("missing.py");
+    let missing = missing.to_str().expect("utf-8 temp path");
+
+    for cmd_name in ["find", "show", "refs", "members", "calls"] {
+        let args = [cmd_name, "hello_world", "--file", missing];
+        assert_runtime_error(&workspace_root(), &args, "missing.py");
+    }
+    assert_runtime_error(&workspace_root(), &["list", missing], "missing.py");
+}
+
+#[test]
+fn test_nonexistent_workspace_is_a_runtime_error_exit_2() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = dir.path().join("no-such-workspace");
+    assert_runtime_error(&workspace, &["find", "hello_world"], "workspace path");
 }

@@ -54,6 +54,10 @@ name = "test_calls"
 path = "tests/integration/test_calls.rs"
 
 [[test]]
+name = "test_subs"
+path = "tests/integration/test_subs.rs"
+
+[[test]]
 name = "test_mcp"
 path = "tests/integration/test_mcp.rs"
 

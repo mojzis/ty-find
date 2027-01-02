@@ -31,6 +31,7 @@ Symbol Lookup:
   refs         All usages of a symbol across the codebase (by name or file:line:col)
   members      Public interface of a class: methods, properties, and class variables
   calls        Call tree of a symbol: what it calls, or what calls it
+  subs         Subclass tree of a class (--up for what it inherits from)
 
 Browsing:
   list         All functions, classes, and variables defined in a file
@@ -292,6 +293,44 @@ pub enum Commands {
         file: Option<PathBuf>,
     },
 
+    /// Subclass tree of a class, or what it inherits from
+    #[command(
+        name = "subs",
+        long_about = "Subclass tree of a class \u{2014} every class that inherits from it, \
+        directly or indirectly, across the project. With --up, what it inherits from.\n\n\
+        Use it before changing a base class: unlike a search for 'class X(Base)', it \
+        finds indirect subclasses and aliased imports.\n\n\
+        Only inheritance counts. A class that matches a Protocol without inheriting \
+        from it is not shown.\n\n\
+        Outer.Inner dotted notation (one level only) finds a nested class; using 2+ \
+        dots is a usage error. Classes from the standard library cannot be looked \
+        up by name.\n\n\
+        Each class is expanded once per tree and marked with an up-arrow when it is \
+        met again. Classes outside the workspace or in site-packages are marked \
+        (external) and not expanded. The tree stops 20 levels below the root; a \
+        class with more beyond that is marked (depth limit).\n\n\
+        Requires a ty with type-hierarchy support (ty 0.0.20 or newer).\n\n\
+        Examples:\n  \
+        tyf subs Widget                         # everything that inherits from it\n  \
+        tyf subs Widget --up                    # what it inherits from\n  \
+        tyf subs Outer.Inner                    # a nested class\n  \
+        tyf subs Shape Widget                   # several classes at once\n  \
+        tyf subs Widget --file src/widgets.py   # the one defined in this file"
+    )]
+    Subs {
+        /// Class name(s). Use Outer.Inner (one level) for a nested class.
+        #[arg(required = true, num_args = 1..)]
+        symbols: Vec<String>,
+
+        /// Show what the class inherits from instead
+        #[arg(long, default_value_t = false)]
+        up: bool,
+
+        /// Only look up classes defined in this file (the tree still covers the whole project)
+        #[arg(short, long)]
+        file: Option<PathBuf>,
+    },
+
     // -- Browsing --
     /// All functions, classes, and variables defined in a file
     #[command(
@@ -311,7 +350,7 @@ pub enum Commands {
         on stdio, for harnesses that consume MCP servers more easily than a shell command.\n\n\
         Exposes one tool per lookup command \u{2014} show, find, refs, members, list \u{2014} \
         with the same parameters, the same dotted-notation rules, and byte-identical \
-        condensed output. 'calls' is CLI-only for now. It is a thin bridge over the same \
+        condensed output. 'calls' and 'subs' are CLI-only for now. It is a thin bridge over the same \
         background daemon the CLI uses, so both frontends share one warm index.\n\n\
         Runs until stdin closes; the harness starts and stops it. stdio is the only \
         transport. The workspace is resolved once at startup from --workspace, or \
@@ -636,6 +675,42 @@ mod tests {
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
+    #[test]
+    fn subs_defaults_to_subclasses_in_the_whole_project() {
+        let cli = Cli::try_parse_from(["tyf", "subs", "Widget"]).unwrap();
+        match cli.command {
+            Commands::Subs { symbols, up, file } => {
+                assert_eq!(symbols, ["Widget"]);
+                assert!(!up);
+                assert!(file.is_none());
+            }
+            _ => panic!("expected Subs"),
+        }
+    }
+
+    #[test]
+    fn subs_accepts_up_file_and_several_symbols() {
+        let cli =
+            Cli::try_parse_from(["tyf", "subs", "A", "Outer.Inner", "--up", "--file", "src/a.py"])
+                .unwrap();
+        match cli.command {
+            Commands::Subs { symbols, up, file } => {
+                assert_eq!(symbols, ["A", "Outer.Inner"]);
+                assert!(up);
+                assert_eq!(file, Some(PathBuf::from("src/a.py")));
+            }
+            _ => panic!("expected Subs"),
+        }
+    }
+
+    #[test]
+    fn subs_requires_at_least_one_symbol() {
+        let Err(err) = Cli::try_parse_from(["tyf", "subs"]) else {
+            panic!("subs needs at least one symbol");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
     /// Verify that all subcommands appear in help (except hidden ones like generate-docs).
     #[test]
     fn help_shows_all_subcommands() {
@@ -645,7 +720,7 @@ mod tests {
         let help = String::from_utf8(buf).unwrap();
 
         let expected_subcommands =
-            &["show", "find", "refs", "members", "calls", "list", "mcp", "daemon", "guide"];
+            &["show", "find", "refs", "members", "calls", "subs", "list", "mcp", "daemon", "guide"];
 
         for subcmd in expected_subcommands {
             assert!(

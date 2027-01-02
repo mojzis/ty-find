@@ -267,6 +267,24 @@ async fn dispatch_command(
             let opts = CallsOptions { incoming, depth, external };
             dispatch_calls(workspace_root, file.as_deref(), &symbols, opts, ctx).await?;
         }
+        Commands::Subs { symbols, up, file } => {
+            let direction = if up {
+                lsp::protocol::TypeDirection::Supertypes
+            } else {
+                lsp::protocol::TypeDirection::Subtypes
+            };
+            commands::handle_subs_command(
+                workspace_root,
+                file.as_deref(),
+                &symbols,
+                direction,
+                formatter,
+                timeout,
+                debug_log.cloned(),
+            )
+            .await?
+            .emit();
+        }
         Commands::DocumentSymbols { file } => {
             commands::handle_document_symbols_command(
                 workspace_root,

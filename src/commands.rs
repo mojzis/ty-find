@@ -12,10 +12,13 @@ use crate::cli::output::{
     SourceCache,
 };
 #[cfg(unix)]
+use crate::cli::output::{kind_phrase, SubsEntry, SubsResult, SubsStatus};
+#[cfg(unix)]
 use crate::daemon::client::{ensure_daemon_running, spawn_daemon, DaemonClient, CLIENT_VERSION};
 #[cfg(unix)]
 use crate::daemon::protocol::{
-    BatchReferencesQuery, CallHierarchyEntry, CallHierarchyResult, PositionQuery, MAX_CALL_DEPTH,
+    BatchReferencesQuery, CallHierarchyEntry, CallHierarchyResult, PositionQuery,
+    TypeHierarchyEntry, MAX_CALL_DEPTH,
 };
 #[cfg(unix)]
 use crate::daemon::server::DaemonServer;
@@ -23,6 +26,8 @@ use crate::debug::DebugLog;
 use crate::lsp::client::TyLspClient;
 use crate::lsp::protocol::CallDirection;
 use crate::lsp::protocol::{DocumentSymbol, Location};
+#[cfg(unix)]
+use crate::lsp::protocol::{SymbolInformation, SymbolKind, TypeDirection};
 use crate::workspace::navigation::SymbolFinder;
 
 /// Helper: connect to the daemon and attach the debug log if present.
@@ -1499,6 +1504,268 @@ pub async fn handle_calls_command(
     )
 }
 
+/// What a symbol turned out to be, for a command that works on classes.
+#[cfg(unix)]
+#[derive(Debug)]
+enum ClassLookup {
+    /// The classes with this name, sorted by file and position, each located
+    /// at its name token.
+    Classes(Vec<SymbolInformation>),
+    /// The name exists, but nothing with it is a class.
+    NotAClass(SymbolKind),
+    NotFound,
+}
+
+#[cfg(unix)]
+impl ClassLookup {
+    /// Classes win over anything else that has the same name.
+    fn from_definitions(mut definitions: Vec<SymbolInformation>) -> Self {
+        let position = |definition: &SymbolInformation| {
+            let start = &definition.location.range.start;
+            (definition.location.uri.clone(), start.line, start.character)
+        };
+        // Sorted first, so that the kind reported for a name that is not a
+        // class does not depend on the order ty lists symbols in.
+        definitions.sort_by_cached_key(position);
+        definitions.dedup_by_key(|definition| position(definition));
+
+        let Some(first_kind) = definitions.first().map(|d| d.kind.clone()) else {
+            return Self::NotFound;
+        };
+        definitions.retain(|definition| definition.kind == SymbolKind::Class);
+        if definitions.is_empty() {
+            return Self::NotAClass(first_kind);
+        }
+        Self::Classes(definitions)
+    }
+}
+
+/// The document symbols of one file.
+#[cfg(unix)]
+struct FileOutline {
+    uri: String,
+    symbols: Vec<DocumentSymbol>,
+}
+
+#[cfg(unix)]
+impl FileOutline {
+    async fn fetch(client: &mut DaemonClient, workspace: &Path, path: String) -> Result<Self> {
+        let uri = format!("file://{path}");
+        let symbols = client.execute_document_symbols(workspace.to_path_buf(), path).await?.symbols;
+        Ok(Self { uri, symbols })
+    }
+
+    /// The definitions of `symbol` in this file, at any nesting level, each
+    /// located at its name token.
+    fn definitions(&self, symbol: &str) -> Vec<SymbolInformation> {
+        let mut found = Vec::new();
+        if let SymbolToken::Dotted { container, member } = classify_symbol(symbol) {
+            let exact = MemberMatch::Exact;
+            collect_class_members(&self.symbols, container, member, exact, &self.uri, &mut found);
+        } else {
+            collect_named(&self.symbols, symbol, &self.uri, &mut found);
+        }
+        found
+    }
+}
+
+/// Walk a document-symbol tree, collecting everything called `name`.
+#[cfg(unix)]
+fn collect_named(
+    symbols: &[DocumentSymbol],
+    name: &str,
+    uri: &str,
+    out: &mut Vec<SymbolInformation>,
+) {
+    for symbol in symbols {
+        if symbol.name == name {
+            out.push(SymbolInformation {
+                name: symbol.name.clone(),
+                kind: symbol.kind.clone(),
+                tags: None,
+                deprecated: None,
+                location: Location { uri: uri.to_string(), range: symbol.selection_range.clone() },
+                container_name: None,
+            });
+        }
+        collect_named(symbol.children.as_deref().unwrap_or_default(), name, uri, out);
+    }
+}
+
+/// Find the definitions of `symbol` by symbol kind rather than by text.
+///
+/// With an `outline` (from `--file`) only that file is searched. Otherwise the
+/// whole workspace is, and classes are looked up again in the outline of their
+/// file: `workspace/symbol` points at the `class` keyword or a decorator, while
+/// the outline gives the name token the LSP requests need.
+#[cfg(unix)]
+async fn find_definitions(
+    client: &mut DaemonClient,
+    workspace: &Path,
+    outline: Option<&FileOutline>,
+    symbol: &str,
+) -> Result<Vec<SymbolInformation>> {
+    if let Some(outline) = outline {
+        return Ok(outline.definitions(symbol));
+    }
+    let symbols = workspace_symbols_dotted(client, workspace.to_path_buf(), symbol).await?.symbols;
+    if matches!(classify_symbol(symbol), SymbolToken::Dotted { .. }) {
+        return Ok(symbols);
+    }
+
+    let (classes, mut definitions): (Vec<_>, Vec<_>) =
+        symbols.into_iter().partition(|found| found.kind == SymbolKind::Class);
+    let mut seen_files = HashSet::new();
+    for class in classes {
+        let uri = &class.location.uri;
+        if !seen_files.insert(uri.clone()) {
+            continue;
+        }
+        let path = uri.strip_prefix("file://").unwrap_or(uri).to_string();
+        let found = FileOutline::fetch(client, workspace, path).await?.definitions(symbol);
+        if found.is_empty() {
+            // The two answers disagree. Keep the class, so that it is not
+            // reported as missing.
+            definitions.push(class);
+        }
+        definitions.extend(found);
+    }
+    Ok(definitions)
+}
+
+/// Resolve `--file`: relative to the working directory if it exists there,
+/// otherwise relative to the workspace root.
+#[cfg(unix)]
+async fn resolve_file_argument(file: &Path, workspace_root: &Path) -> Result<PathBuf> {
+    for candidate in [file.to_path_buf(), workspace_root.join(file)] {
+        if let Ok(path) = tokio::fs::canonicalize(&candidate).await {
+            return Ok(path);
+        }
+    }
+    anyhow::bail!("File not found: {}", file.display())
+}
+
+/// Handle the `subs` command: resolve each symbol to the classes with that
+/// name, then have the daemon walk the type hierarchy and render the trees.
+#[cfg(unix)]
+pub async fn handle_subs_command(
+    workspace_root: &Path,
+    file: Option<&Path>,
+    symbols: &[String],
+    direction: TypeDirection,
+    formatter: &OutputFormatter,
+    timeout: Duration,
+    debug_log: Option<Arc<DebugLog>>,
+) -> Result<CommandOutput> {
+    validate_symbol_tokens(symbols)?;
+    let file = match file {
+        Some(file) => Some(resolve_file_argument(file, workspace_root).await?),
+        None => None,
+    };
+
+    ensure_daemon_running().await?;
+    let mut client = connect_daemon(timeout, debug_log.as_ref()).await?;
+    let outline = match file {
+        Some(file) => {
+            let path = file.to_string_lossy().to_string();
+            Some(FileOutline::fetch(&mut client, workspace_root, path).await?)
+        }
+        None => None,
+    };
+
+    let mut entries: Vec<SubsEntry> = Vec::new();
+    let mut queries: Vec<PositionQuery> = Vec::new();
+    for symbol in symbols {
+        if entries.iter().any(|entry| entry.label == *symbol) {
+            continue;
+        }
+        let definitions =
+            find_definitions(&mut client, workspace_root, outline.as_ref(), symbol).await?;
+        let (status, symbol_kind) = match ClassLookup::from_definitions(definitions) {
+            ClassLookup::Classes(classes) => {
+                queries.extend(classes.into_iter().map(|class| PositionQuery {
+                    label: symbol.clone(),
+                    file: PathBuf::from(
+                        class.location.uri.strip_prefix("file://").unwrap_or(&class.location.uri),
+                    ),
+                    line: class.location.range.start.line,
+                    column: class.location.range.start.character,
+                }));
+                // Becomes `Found` once ty returns a hierarchy.
+                (SubsStatus::NoHierarchy, None)
+            }
+            ClassLookup::NotAClass(kind) => (SubsStatus::NotAClass, Some(kind)),
+            ClassLookup::NotFound => (SubsStatus::NotFound, None),
+        };
+        entries.push(SubsEntry { label: symbol.clone(), status, symbol_kind, roots: Vec::new() });
+    }
+
+    // Sent even with no queries: the daemon checks the capability first, and a
+    // ty that is too old must not look like an empty result.
+    let hierarchy = client
+        .execute_type_hierarchy(workspace_root.to_path_buf(), queries.clone(), direction)
+        .await?;
+    let missing = merge_type_hierarchy(&mut entries, &queries, hierarchy.entries);
+
+    let result = SubsResult { direction, entries };
+    let mut output = formatter.format_subs(&result);
+    output.stderr.push_str(&missing);
+    Ok(output)
+}
+
+/// Attach the daemon's trees to the entries of the symbols they belong to.
+///
+/// Returns a diagnostic for every class that ty returned nothing for although
+/// another class with the same name has a tree. Without it that class would
+/// silently be missing from a result that looks complete.
+#[cfg(unix)]
+fn merge_type_hierarchy(
+    entries: &mut [SubsEntry],
+    queries: &[PositionQuery],
+    answers: Vec<TypeHierarchyEntry>,
+) -> String {
+    let mut missing = Vec::new();
+    for (query, answer) in queries.iter().zip(answers) {
+        if answer.roots.is_empty() {
+            missing.push(query);
+        } else if let Some(entry) = entries.iter_mut().find(|entry| entry.label == answer.label) {
+            entry.status = SubsStatus::Found;
+            entry.roots.extend(answer.roots);
+        }
+    }
+
+    let mut diagnostics = String::new();
+    for query in missing {
+        if entries.iter().any(|e| e.label == query.label && e.status == SubsStatus::Found) {
+            let _ = writeln!(
+                diagnostics,
+                "ty returned no type hierarchy for '{}' at {}:{}:{}.",
+                query.label,
+                query.file.display(),
+                query.line + 1,
+                query.column + 1
+            );
+        }
+    }
+    diagnostics
+}
+
+#[cfg(not(unix))]
+pub async fn handle_subs_command(
+    _workspace_root: &Path,
+    _file: Option<&Path>,
+    _symbols: &[String],
+    _direction: crate::lsp::protocol::TypeDirection,
+    _formatter: &OutputFormatter,
+    _timeout: Duration,
+    _debug_log: Option<Arc<DebugLog>>,
+) -> Result<CommandOutput> {
+    anyhow::bail!(
+        "The 'subs' command requires the background daemon, \
+         which is only supported on Unix systems"
+    )
+}
+
 #[cfg(unix)]
 pub async fn handle_members_command(
     workspace_root: &Path,
@@ -1533,14 +1800,7 @@ pub async fn handle_members_command(
                 );
             }
             Some(kind) if !matches!(kind, crate::lsp::protocol::SymbolKind::Class) => {
-                let kind_name = match kind {
-                    crate::lsp::protocol::SymbolKind::Function => "a function",
-                    crate::lsp::protocol::SymbolKind::Method => "a method",
-                    crate::lsp::protocol::SymbolKind::Variable => "a variable",
-                    crate::lsp::protocol::SymbolKind::Constant => "a constant",
-                    crate::lsp::protocol::SymbolKind::Module => "a module",
-                    _ => "not a class",
-                };
+                let kind_name = kind_phrase(kind).unwrap_or("not a class");
                 let _ = writeln!(
                     diagnostics,
                     "'{}' is {kind_name}, not a class. Use 'show' instead.",
@@ -2330,5 +2590,165 @@ mod tests {
             &mut exact,
         );
         assert!(exact.is_empty());
+    }
+
+    fn symbol_info(name: &str, kind: SymbolKind, uri: &str, line: u32) -> SymbolInformation {
+        use crate::lsp::protocol::{Position, Range};
+        let start = Position { line, character: 6 };
+        SymbolInformation {
+            name: name.to_string(),
+            kind,
+            tags: None,
+            deprecated: None,
+            location: Location {
+                uri: uri.to_string(),
+                range: Range { start: start.clone(), end: start },
+            },
+            container_name: None,
+        }
+    }
+
+    fn outline_symbol(
+        name: &str,
+        kind: SymbolKind,
+        line: u32,
+        children: Vec<DocumentSymbol>,
+    ) -> DocumentSymbol {
+        let location = symbol_info(name, kind.clone(), "", line).location;
+        let mut range = location.range.clone();
+        range.start.character = 0;
+        DocumentSymbol {
+            name: name.to_string(),
+            detail: None,
+            kind,
+            tags: None,
+            deprecated: None,
+            range,
+            selection_range: location.range,
+            children: Some(children),
+        }
+    }
+
+    #[test]
+    fn outline_finds_definitions_at_any_nesting_level() {
+        let outline = FileOutline {
+            uri: "file:///x.py".to_string(),
+            symbols: vec![
+                outline_symbol(
+                    "Outer",
+                    SymbolKind::Class,
+                    0,
+                    vec![outline_symbol("Inner", SymbolKind::Class, 1, vec![])],
+                ),
+                outline_symbol(
+                    "make",
+                    SymbolKind::Function,
+                    4,
+                    vec![outline_symbol("Inner", SymbolKind::Class, 5, vec![])],
+                ),
+                outline_symbol("InnerMost", SymbolKind::Class, 8, vec![]),
+            ],
+        };
+        let lines = |symbol: &str| -> Vec<(u32, u32)> {
+            let found = outline.definitions(symbol);
+            assert!(found.iter().all(|f| f.location.uri == "file:///x.py"));
+            found
+                .iter()
+                .map(|f| (f.location.range.start.line, f.location.range.start.character))
+                .collect()
+        };
+        // The column is that of the name token, not of the `class` keyword.
+        assert_eq!(lines("Inner"), [(1, 6), (5, 6)]);
+        assert_eq!(lines("Outer.Inner"), [(1, 6)]);
+        assert_eq!(lines("make"), [(4, 6)]);
+        assert!(lines("Nope").is_empty());
+    }
+
+    #[test]
+    fn class_lookup_prefers_classes_and_sorts_them() {
+        let lookup = ClassLookup::from_definitions(vec![
+            symbol_info("A", SymbolKind::Class, "file:///b.py", 3),
+            symbol_info("A", SymbolKind::Function, "file:///a.py", 1),
+            symbol_info("A", SymbolKind::Class, "file:///a.py", 20),
+            symbol_info("A", SymbolKind::Class, "file:///a.py", 7),
+            symbol_info("A", SymbolKind::Class, "file:///b.py", 3),
+        ]);
+        let ClassLookup::Classes(classes) = lookup else { panic!("got {lookup:?}") };
+        let positions: Vec<_> = classes
+            .iter()
+            .map(|c| (c.location.uri.as_str(), c.location.range.start.line))
+            .collect();
+        assert_eq!(positions, [("file:///a.py", 7), ("file:///a.py", 20), ("file:///b.py", 3)]);
+    }
+
+    #[test]
+    fn class_lookup_reports_the_first_kind_when_nothing_is_a_class() {
+        let lookup = ClassLookup::from_definitions(vec![
+            symbol_info("a", SymbolKind::Variable, "file:///b.py", 0),
+            symbol_info("a", SymbolKind::Method, "file:///a.py", 9),
+        ]);
+        assert!(matches!(lookup, ClassLookup::NotAClass(SymbolKind::Method)), "got {lookup:?}");
+        assert!(matches!(ClassLookup::from_definitions(Vec::new()), ClassLookup::NotFound));
+    }
+
+    /// Two classes share a name and ty answers for only one of them: the
+    /// result is found, and the other one is named in a diagnostic.
+    #[test]
+    fn merge_names_a_class_ty_returned_nothing_for() {
+        use crate::daemon::protocol::{TypeHierarchyRoot, TypeNode};
+        let entry = |label: &str| SubsEntry {
+            label: label.to_string(),
+            status: SubsStatus::NoHierarchy,
+            symbol_kind: None,
+            roots: Vec::new(),
+        };
+        let query = |label: &str, line: u32| PositionQuery {
+            label: label.to_string(),
+            file: PathBuf::from("/w/m.py"),
+            line,
+            column: 6,
+        };
+        let root = TypeHierarchyRoot {
+            protocol: false,
+            node: TypeNode {
+                name: "A".to_string(),
+                kind: SymbolKind::Class,
+                detail: None,
+                uri: None,
+                line: None,
+                column: None,
+                external: false,
+                deduped: false,
+                truncated: false,
+                children: Vec::new(),
+            },
+        };
+        let answer =
+            |label: &str, roots: Vec<_>| TypeHierarchyEntry { label: label.to_string(), roots };
+
+        let mut entries = [entry("A"), entry("B")];
+        let missing = merge_type_hierarchy(
+            &mut entries,
+            &[query("A", 0), query("A", 8), query("B", 9)],
+            vec![answer("A", vec![root]), answer("A", vec![]), answer("B", vec![])],
+        );
+        assert_eq!(missing, "ty returned no type hierarchy for 'A' at /w/m.py:9:7.\n");
+        assert_eq!((entries[0].status, entries[0].roots.len()), (SubsStatus::Found, 1));
+        assert_eq!((entries[1].status, entries[1].roots.len()), (SubsStatus::NoHierarchy, 0));
+    }
+
+    #[tokio::test]
+    async fn file_argument_falls_back_to_the_workspace_root() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        std::fs::write(root.join("only_here.py"), "").unwrap();
+
+        let resolved = resolve_file_argument(Path::new("only_here.py"), &root).await.unwrap();
+        assert_eq!(resolved, root.join("only_here.py"));
+        // Tests run in the crate root, so this one exists in the working directory.
+        let resolved = resolve_file_argument(Path::new("Cargo.toml"), &root).await.unwrap();
+        assert_eq!(resolved, std::env::current_dir().unwrap().join("Cargo.toml"));
+        let error = resolve_file_argument(Path::new("nofile.py"), &root).await.unwrap_err();
+        assert_eq!(error.to_string(), "File not found: nofile.py");
     }
 }

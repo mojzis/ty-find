@@ -1,11 +1,19 @@
 use crate::cli::args::{OutputDetail, OutputFormat};
 use crate::cli::style::Styler;
 #[cfg(unix)]
-use crate::daemon::protocol::{CallHierarchyResult, CallNode, MemberInfo, MembersResult};
+use crate::commands::CommandOutput;
+#[cfg(unix)]
+use crate::daemon::protocol::{
+    CallHierarchyResult, CallNode, MemberInfo, MembersResult, TypeHierarchyRoot, TypeNode,
+};
+#[cfg(unix)]
+use crate::lsp::protocol::TypeDirection;
 use crate::lsp::protocol::{
     DocumentSymbol, Hover, HoverContents, Location, MarkedStringOrString, SymbolInformation,
     SymbolKind,
 };
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -92,6 +100,56 @@ impl ShowEntry<'_> {
     pub fn is_empty(&self) -> bool {
         self.definitions.is_empty() && self.hover.is_none() && self.total_reference_count == 0
     }
+}
+
+/// A symbol kind with its article, for "'X' is a function, not a class".
+/// `None` for the kinds that have no wording of their own.
+#[cfg(unix)]
+pub fn kind_phrase(kind: &SymbolKind) -> Option<&'static str> {
+    match kind {
+        SymbolKind::Function => Some("a function"),
+        SymbolKind::Method => Some("a method"),
+        SymbolKind::Variable => Some("a variable"),
+        SymbolKind::Constant => Some("a constant"),
+        SymbolKind::Module => Some("a module"),
+        _ => None,
+    }
+}
+
+/// What `subs` found for one requested symbol.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubsStatus {
+    /// At least one class, with its tree in `roots`.
+    Found,
+    NotFound,
+    /// The symbol exists and is something else, see `symbol_kind`.
+    NotAClass,
+    /// A class exists, but ty returned no type hierarchy for it.
+    NoHierarchy,
+}
+
+/// The `subs` answer for one requested symbol.
+#[cfg(unix)]
+#[derive(serde::Serialize)]
+pub struct SubsEntry {
+    /// The symbol as the user typed it
+    pub label: String,
+    pub status: SubsStatus,
+    /// Only for [`SubsStatus::NotAClass`]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol_kind: Option<SymbolKind>,
+    /// One tree per class with this name
+    pub roots: Vec<TypeHierarchyRoot>,
+}
+
+/// Everything `subs` prints, in request order.
+#[cfg(unix)]
+#[derive(serde::Serialize)]
+pub struct SubsResult {
+    pub direction: TypeDirection,
+    pub entries: Vec<SubsEntry>,
 }
 
 #[derive(Clone)]
@@ -1623,6 +1681,151 @@ impl OutputFormatter {
         for child in &node.children {
             self.collect_call_paths(child, out);
         }
+    }
+}
+
+#[cfg(unix)]
+impl OutputFormatter {
+    /// Render the `subs` trees.
+    ///
+    /// In CSV and paths the reasons for an empty answer go to stderr, so stdout
+    /// stays machine-readable. "Not found" is silent there, as in `calls`.
+    pub fn format_subs(&self, result: &SubsResult) -> CommandOutput {
+        match self.format {
+            OutputFormat::Human => CommandOutput::line(&self.format_subs_human(result)),
+            OutputFormat::Json => CommandOutput::line(
+                &serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".to_string()),
+            ),
+            OutputFormat::Csv => CommandOutput {
+                stdout: self.format_subs_csv(result),
+                stderr: self.subs_diagnostics(result),
+            },
+            OutputFormat::Paths => CommandOutput {
+                stdout: self.format_subs_paths(result),
+                stderr: self.subs_diagnostics(result),
+            },
+        }
+    }
+
+    /// The sentence that stands in for a tree, or `None` if there is one.
+    fn subs_message(&self, entry: &SubsEntry) -> Option<String> {
+        let label = &entry.label;
+        let message = match entry.status {
+            SubsStatus::Found => return None,
+            SubsStatus::NotFound => format!("No symbol found for: {label}"),
+            SubsStatus::NotAClass => match entry.symbol_kind.as_ref().and_then(kind_phrase) {
+                Some(kind) => format!("'{label}' is {kind}, not a class."),
+                None => format!("'{label}' is not a class."),
+            },
+            SubsStatus::NoHierarchy => format!("ty returned no type hierarchy for '{label}'."),
+        };
+        Some(self.s.error(&message))
+    }
+
+    fn subs_diagnostics(&self, result: &SubsResult) -> String {
+        result
+            .entries
+            .iter()
+            .filter(|entry| entry.status != SubsStatus::NotFound)
+            .filter_map(|entry| self.subs_message(entry))
+            .fold(String::new(), |out, message| out + &message + "\n")
+    }
+
+    fn format_subs_human(&self, result: &SubsResult) -> String {
+        let mut blocks: Vec<String> = Vec::new();
+        for entry in &result.entries {
+            blocks.extend(self.subs_message(entry));
+            blocks.extend(entry.roots.iter().map(|root| self.subs_tree(root, result.direction)));
+        }
+        blocks.join("\n\n")
+    }
+
+    /// One root with its tree and the notes that belong to it.
+    fn subs_tree(&self, root: &TypeHierarchyRoot, direction: TypeDirection) -> String {
+        let node = &root.node;
+        let mut out = String::new();
+        self.write_type_node(&mut out, node, 0);
+        if node.children.is_empty() {
+            let message = match direction {
+                TypeDirection::Subtypes => "(no subclasses)",
+                TypeDirection::Supertypes => "(no superclasses)",
+            };
+            let _ = writeln!(out, "  {}", self.s.dim(message));
+        }
+        if root.protocol {
+            let message = format!(
+                "({} is a Protocol: classes that match it without inheriting from it \
+                 are not shown)",
+                node.name
+            );
+            let _ = writeln!(out, "  {}", self.s.dim(&message));
+        }
+        out.trim_end().to_string()
+    }
+
+    /// Write one class and its subtree, 2 spaces per level.
+    fn write_type_node(&self, out: &mut String, node: &TypeNode, level: usize) {
+        let _ = write!(out, "{}{}", "  ".repeat(level), self.s.symbol(&node.name));
+        if node.deduped {
+            let _ = write!(out, " {DEDUP_MARKER}");
+        } else if let (Some(uri), Some(line), Some(column)) = (&node.uri, node.line, node.column) {
+            let location = self.s.file_location(&self.uri_to_path(uri), line + 1, column + 1);
+            let _ = write!(out, " ({location})");
+        }
+        for (set, marker) in [(node.external, "(external)"), (node.truncated, "(depth limit)")] {
+            if set {
+                let _ = write!(out, " {}", self.s.dim(marker));
+            }
+        }
+        out.push('\n');
+        for child in &node.children {
+            self.write_type_node(out, child, level + 1);
+        }
+    }
+
+    fn format_subs_csv(&self, result: &SubsResult) -> String {
+        let mut out = String::from("symbol,depth,name,file,line,column,flag\n");
+        for entry in &result.entries {
+            for root in &entry.roots {
+                self.write_type_csv_rows(&mut out, &entry.label, &root.node, 0);
+            }
+        }
+        out
+    }
+
+    fn write_type_csv_rows(&self, out: &mut String, label: &str, node: &TypeNode, depth: usize) {
+        let file = node.uri.as_ref().map_or_else(String::new, |uri| self.uri_to_path(uri));
+        let line = node.line.map_or_else(String::new, |l| (l + 1).to_string());
+        let column = node.column.map_or_else(String::new, |c| (c + 1).to_string());
+        let flag = if node.external {
+            "external"
+        } else if node.deduped {
+            "deduped"
+        } else if node.truncated {
+            "truncated"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "{label},{depth},{},{file},{line},{column},{flag}", node.name);
+        for child in &node.children {
+            self.write_type_csv_rows(out, label, child, depth + 1);
+        }
+    }
+
+    /// Sorted unique files, one per line.
+    fn format_subs_paths(&self, result: &SubsResult) -> String {
+        fn collect<'a>(node: &'a TypeNode, uris: &mut BTreeSet<&'a str>) {
+            uris.extend(node.uri.as_deref());
+            for child in &node.children {
+                collect(child, uris);
+            }
+        }
+        let mut uris = BTreeSet::new();
+        for root in result.entries.iter().flat_map(|entry| &entry.roots) {
+            collect(&root.node, &mut uris);
+        }
+        let paths: BTreeSet<String> = uris.into_iter().map(|uri| self.uri_to_path(uri)).collect();
+        paths.into_iter().fold(String::new(), |out, path| out + &path + "\n")
     }
 }
 
@@ -3915,5 +4118,182 @@ mod call_hierarchy_tests {
         assert_eq!(child["deduped"], true);
         assert_eq!(child["cycle"], false);
         assert_eq!(child["external"], false);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod subs_tests {
+    use super::*;
+
+    fn node(name: &str, line: u32, children: Vec<TypeNode>) -> TypeNode {
+        TypeNode {
+            name: name.to_string(),
+            kind: SymbolKind::Class,
+            detail: Some("m".to_string()),
+            uri: Some(format!("file:///w/{}.py", name.to_lowercase())),
+            line: Some(line),
+            column: Some(6),
+            external: false,
+            deduped: false,
+            truncated: false,
+            children,
+        }
+    }
+
+    fn external(name: &str) -> TypeNode {
+        TypeNode { external: true, uri: None, line: None, column: None, ..node(name, 0, vec![]) }
+    }
+
+    fn found(label: &str, roots: Vec<TypeNode>) -> SubsEntry {
+        let roots =
+            roots.into_iter().map(|node| TypeHierarchyRoot { protocol: false, node }).collect();
+        SubsEntry { label: label.to_string(), status: SubsStatus::Found, symbol_kind: None, roots }
+    }
+
+    fn empty(label: &str, status: SubsStatus, symbol_kind: Option<SymbolKind>) -> SubsEntry {
+        SubsEntry { label: label.to_string(), status, symbol_kind, roots: Vec::new() }
+    }
+
+    fn render(format: OutputFormat, entries: Vec<SubsEntry>) -> CommandOutput {
+        let result = SubsResult { direction: TypeDirection::Subtypes, entries };
+        OutputFormatter::new(format).format_subs(&result)
+    }
+
+    /// A tree with every marker in it.
+    fn marked_tree() -> SubsEntry {
+        let deduped = TypeNode { deduped: true, ..node("B", 1, vec![]) };
+        let cut = TypeNode { truncated: true, ..node("C", 2, vec![]) };
+        found("A", vec![node("A", 0, vec![node("B", 1, vec![cut]), deduped, external("Lib")])])
+    }
+
+    #[test]
+    fn human_tree_with_every_marker() {
+        let out = render(OutputFormat::Human, vec![marked_tree()]);
+        assert_eq!(
+            out.stdout,
+            "A (/w/a.py:1:7)\n\
+             \x20 B (/w/b.py:2:7)\n\
+             \x20   C (/w/c.py:3:7) (depth limit)\n\
+             \x20 B \u{2191}\n\
+             \x20 Lib (external)\n"
+        );
+        assert_eq!(out.stderr, "");
+    }
+
+    #[test]
+    fn human_says_when_a_class_has_no_neighbours() {
+        let result = |direction| SubsResult {
+            direction,
+            entries: vec![found("A", vec![node("A", 0, vec![])])],
+        };
+        let formatter = OutputFormatter::new(OutputFormat::Human);
+        assert_eq!(
+            formatter.format_subs(&result(TypeDirection::Subtypes)).stdout,
+            "A (/w/a.py:1:7)\n  (no subclasses)\n"
+        );
+        assert_eq!(
+            formatter.format_subs(&result(TypeDirection::Supertypes)).stdout,
+            "A (/w/a.py:1:7)\n  (no superclasses)\n"
+        );
+    }
+
+    #[test]
+    fn human_note_closes_the_block_of_a_protocol() {
+        let mut entry = found("A", vec![node("A", 0, vec![node("B", 1, vec![])])]);
+        entry.roots[0].protocol = true;
+        let note = "  (A is a Protocol: classes that match it without inheriting from it \
+                    are not shown)\n";
+        assert_eq!(
+            render(OutputFormat::Human, vec![entry]).stdout,
+            format!("A (/w/a.py:1:7)\n  B (/w/b.py:2:7)\n{note}")
+        );
+    }
+
+    fn one_of_each() -> Vec<SubsEntry> {
+        vec![
+            found("A", vec![node("A", 0, vec![]), node("A", 9, vec![])]),
+            empty("nope", SubsStatus::NotFound, None),
+            empty("S.area", SubsStatus::NotAClass, Some(SymbolKind::Method)),
+            empty("S.p", SubsStatus::NotAClass, Some(SymbolKind::Property)),
+            empty("Odd", SubsStatus::NoHierarchy, None),
+        ]
+    }
+
+    #[test]
+    fn human_separates_roots_and_symbols_with_a_blank_line() {
+        assert_eq!(
+            render(OutputFormat::Human, one_of_each()).stdout,
+            "A (/w/a.py:1:7)\n  (no subclasses)\n\n\
+             A (/w/a.py:10:7)\n  (no subclasses)\n\n\
+             No symbol found for: nope\n\n\
+             'S.area' is a method, not a class.\n\n\
+             'S.p' is not a class.\n\n\
+             ty returned no type hierarchy for 'Odd'.\n"
+        );
+    }
+
+    #[test]
+    fn json_has_a_status_per_symbol_and_every_flag_on_every_node() {
+        let mut entries = one_of_each();
+        entries.push(marked_tree());
+        let out = render(OutputFormat::Json, entries);
+        assert_eq!(out.stderr, "");
+        let json: serde_json::Value = serde_json::from_str(&out.stdout).expect("valid JSON");
+        assert_eq!(json["direction"], "subtypes");
+        let entries = json["entries"].as_array().unwrap();
+        let statuses: Vec<_> = entries.iter().map(|e| e["status"].as_str().unwrap()).collect();
+        assert_eq!(
+            statuses,
+            ["found", "not_found", "not_a_class", "not_a_class", "no_hierarchy", "found"]
+        );
+        assert_eq!(entries[2]["label"], "S.area");
+        assert_eq!(entries[2]["symbol_kind"], 6);
+        assert!(entries[0].get("symbol_kind").is_none());
+        assert_eq!(entries[1]["roots"], serde_json::json!([]));
+
+        let root = &entries[5]["roots"][0];
+        assert_eq!(root["protocol"], false);
+        let flags = |node: &serde_json::Value| {
+            ["external", "deduped", "truncated"].map(|flag| node[flag].as_bool())
+        };
+        assert_eq!(flags(root), [Some(false); 3]);
+        assert_eq!((&root["line"], &root["column"]), (&0.into(), &6.into()));
+        let children = &root["children"];
+        let cut = &children[0]["children"][0];
+        assert_eq!(flags(cut), [Some(false), Some(false), Some(true)]);
+        assert_eq!(flags(&children[1]), [Some(false), Some(true), Some(false)]);
+        assert_eq!(flags(&children[2]), [Some(true), Some(false), Some(false)]);
+    }
+
+    #[test]
+    fn csv_has_one_row_per_node() {
+        let out = render(OutputFormat::Csv, vec![marked_tree()]);
+        assert_eq!(
+            out.stdout,
+            "symbol,depth,name,file,line,column,flag\n\
+             A,0,A,/w/a.py,1,7,\n\
+             A,1,B,/w/b.py,2,7,\n\
+             A,2,C,/w/c.py,3,7,truncated\n\
+             A,1,B,/w/b.py,2,7,deduped\n\
+             A,1,Lib,,,,external\n"
+        );
+    }
+
+    #[test]
+    fn paths_are_sorted_and_unique() {
+        let out = render(OutputFormat::Paths, vec![marked_tree()]);
+        assert_eq!(out.stdout, "/w/a.py\n/w/b.py\n/w/c.py\n");
+    }
+
+    #[test]
+    fn csv_and_paths_explain_on_stderr_and_skip_not_found() {
+        let stderr = "'S.area' is a method, not a class.\n'S.p' is not a class.\n\
+                      ty returned no type hierarchy for 'Odd'.\n";
+        let entries = || one_of_each().split_off(1);
+        let csv = render(OutputFormat::Csv, entries());
+        assert_eq!(csv.stdout, "symbol,depth,name,file,line,column,flag\n");
+        assert_eq!(csv.stderr, stderr);
+        let paths = render(OutputFormat::Paths, entries());
+        assert_eq!((paths.stdout.as_str(), paths.stderr.as_str()), ("", stderr));
     }
 }

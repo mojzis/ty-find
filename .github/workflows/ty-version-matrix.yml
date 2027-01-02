@@ -97,6 +97,7 @@ jobs:
                      --test test_complex_project \
                      --test test_multi_workspace \
                      --test test_calls \
+                     --test test_subs \
                      --test test_mcp
 
   # Nightly drift sweep: floor + latest + a RANDOM in-between version, drawn
@@ -136,6 +137,7 @@ jobs:
                      --test test_complex_project \
                      --test test_multi_workspace \
                      --test test_calls \
+                     --test test_subs \
                      --test test_mcp
 
   # Non-blocking job: the latest release. A fresh `ty` release that breaks the
@@ -173,4 +175,5 @@ jobs:
                      --test test_complex_project \
                      --test test_multi_workspace \
                      --test test_calls \
+                     --test test_subs \
                      --test test_mcp

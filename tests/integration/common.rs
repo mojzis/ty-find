@@ -56,7 +56,7 @@ pub const IMPLEMENTATION_MIN_TY: (u32, u32, u32) = (0, 0, 64);
 
 /// Read the installed `ty` version, preferring `ty` on PATH then `uvx ty` —
 /// the same resolution order the product uses.
-#[allow(dead_code)] // only the `calls` suite uses this
+#[allow(dead_code)] // only the suites for gated features use this
 fn installed_ty_version() -> Option<(u32, u32, u32)> {
     let try_cmd = |mut cmd: process::Command| -> Option<String> {
         let out = cmd.output().ok()?;
@@ -90,33 +90,37 @@ fn parse_ty_version(raw: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// Skip the calling test unless the installed `ty` supports call hierarchy.
-///
-/// Returns `false` (with an explanatory line on stdout) instead of panicking:
-/// the blocking CI matrix deliberately runs `ty` versions predating the
-/// feature, and a hard failure there would be a false regression signal.
 #[must_use]
 #[allow(dead_code)] // only the `calls` suite uses this
 pub fn has_call_hierarchy() -> bool {
-    match installed_ty_version() {
-        Some(version) if version >= CALL_HIERARCHY_MIN_TY => true,
-        Some(version) => {
-            println!(
-                "SKIP: installed ty {}.{}.{} predates call hierarchy (needs {}.{}.{}+) \
-                 — see docs/dev/call-hierarchy-spike.md",
-                version.0,
-                version.1,
-                version.2,
-                CALL_HIERARCHY_MIN_TY.0,
-                CALL_HIERARCHY_MIN_TY.1,
-                CALL_HIERARCHY_MIN_TY.2,
-            );
-            false
-        }
-        None => {
-            println!("SKIP: could not determine the installed ty version");
-            false
-        }
+    has_feature("call hierarchy", CALL_HIERARCHY_MIN_TY, "docs/dev/call-hierarchy-spike.md")
+}
+
+/// Skip the calling test unless the installed `ty` supports type hierarchy.
+#[must_use]
+#[allow(dead_code)] // only the `subs` suite uses this
+pub fn has_type_hierarchy() -> bool {
+    has_feature("type hierarchy", TYPE_HIERARCHY_MIN_TY, "docs/dev/TY_VERSIONS.md")
+}
+
+/// Whether the installed `ty` is at least `minimum`.
+///
+/// Returns `false` (with an explanatory line on stdout) instead of panicking:
+/// the blocking CI matrix deliberately runs `ty` versions predating some
+/// features, and a hard failure there would be a false regression signal.
+#[allow(dead_code)] // only the suites for gated features use this
+fn has_feature(feature: &str, minimum: (u32, u32, u32), see: &str) -> bool {
+    let Some(version) = installed_ty_version() else {
+        println!("SKIP: could not determine the installed ty version");
+        return false;
+    };
+    if version < minimum {
+        println!(
+            "SKIP: installed ty {}.{}.{} predates {feature} (needs {}.{}.{}+) \u{2014} see {see}",
+            version.0, version.1, version.2, minimum.0, minimum.1, minimum.2,
+        );
     }
+    version >= minimum
 }
 
 /// The Unix socket the daemon listens on: `/tmp/ty-find-{uid}.sock`.

@@ -18,7 +18,7 @@ use crate::daemon::client::{ensure_daemon_running, spawn_daemon, DaemonClient, C
 #[cfg(unix)]
 use crate::daemon::protocol::{
     BatchReferencesQuery, CallHierarchyEntry, CallHierarchyResult, PositionQuery,
-    TypeHierarchyEntry, MAX_CALL_DEPTH,
+    TypeHierarchyEntry, TypeHierarchyRoot, MAX_CALL_DEPTH,
 };
 #[cfg(unix)]
 use crate::daemon::server::DaemonServer;
@@ -1715,6 +1715,9 @@ pub async fn handle_subs_command(
 
 /// Attach the daemon's trees to the entries of the symbols they belong to.
 ///
+/// A class that is already among the entry's roots is skipped: ty resolves
+/// symlinks, so a file and a symlink to it give the same class twice.
+///
 /// Returns a diagnostic for every class that ty returned nothing for although
 /// another class with the same name has a tree. Without it that class would
 /// silently be missing from a result that looks complete.
@@ -1730,7 +1733,14 @@ fn merge_type_hierarchy(
             missing.push(query);
         } else if let Some(entry) = entries.iter_mut().find(|entry| entry.label == answer.label) {
             entry.status = SubsStatus::Found;
-            entry.roots.extend(answer.roots);
+            for root in answer.roots {
+                let position = |root: &TypeHierarchyRoot| {
+                    (root.node.uri.clone(), root.node.line, root.node.column)
+                };
+                if !entry.roots.iter().any(|known| position(known) == position(&root)) {
+                    entry.roots.push(root);
+                }
+            }
         }
     }
 
@@ -2691,50 +2701,94 @@ mod tests {
         assert!(matches!(ClassLookup::from_definitions(Vec::new()), ClassLookup::NotFound));
     }
 
-    /// Two classes share a name and ty answers for only one of them: the
-    /// result is found, and the other one is named in a diagnostic.
-    #[test]
-    fn merge_names_a_class_ty_returned_nothing_for() {
-        use crate::daemon::protocol::{TypeHierarchyRoot, TypeNode};
-        let entry = |label: &str| SubsEntry {
+    /// An entry as it is before the daemon's answer is merged.
+    fn pending_entry(label: &str) -> SubsEntry {
+        SubsEntry {
             label: label.to_string(),
             status: SubsStatus::NoHierarchy,
             symbol_kind: None,
             roots: Vec::new(),
-        };
-        let query = |label: &str, line: u32| PositionQuery {
-            label: label.to_string(),
-            file: PathBuf::from("/w/m.py"),
-            line,
-            column: 6,
-        };
-        let root = TypeHierarchyRoot {
+        }
+    }
+
+    fn class_query(label: &str, file: &str, line: u32) -> PositionQuery {
+        PositionQuery { label: label.to_string(), file: PathBuf::from(file), line, column: 6 }
+    }
+
+    /// The answer for `label`, with a root at each `(uri, line, column)`.
+    fn answer(label: &str, roots: &[(&str, u32, u32)]) -> TypeHierarchyEntry {
+        use crate::daemon::protocol::TypeNode;
+        let root = |&(uri, line, column): &(&str, u32, u32)| TypeHierarchyRoot {
             protocol: false,
             node: TypeNode {
-                name: "A".to_string(),
+                name: label.to_string(),
                 kind: SymbolKind::Class,
                 detail: None,
-                uri: None,
-                line: None,
-                column: None,
+                uri: Some(uri.to_string()),
+                line: Some(line),
+                column: Some(column),
                 external: false,
                 deduped: false,
                 truncated: false,
                 children: Vec::new(),
             },
         };
-        let answer =
-            |label: &str, roots: Vec<_>| TypeHierarchyEntry { label: label.to_string(), roots };
+        TypeHierarchyEntry { label: label.to_string(), roots: roots.iter().map(root).collect() }
+    }
 
-        let mut entries = [entry("A"), entry("B")];
+    /// Two classes share a name and ty answers for only one of them: the
+    /// result is found, and the other one is named in a diagnostic.
+    #[test]
+    fn merge_names_a_class_ty_returned_nothing_for() {
+        let mut entries = [pending_entry("A"), pending_entry("B")];
         let missing = merge_type_hierarchy(
             &mut entries,
-            &[query("A", 0), query("A", 8), query("B", 9)],
-            vec![answer("A", vec![root]), answer("A", vec![]), answer("B", vec![])],
+            &[
+                class_query("A", "/w/m.py", 0),
+                class_query("A", "/w/m.py", 8),
+                class_query("B", "/w/m.py", 9),
+            ],
+            vec![answer("A", &[("file:///w/m.py", 0, 6)]), answer("A", &[]), answer("B", &[])],
         );
         assert_eq!(missing, "ty returned no type hierarchy for 'A' at /w/m.py:9:7.\n");
         assert_eq!((entries[0].status, entries[0].roots.len()), (SubsStatus::Found, 1));
         assert_eq!((entries[1].status, entries[1].roots.len()), (SubsStatus::NoHierarchy, 0));
+    }
+
+    /// `link.py` is a symlink to `a.py`, and ty answers with the real file for
+    /// both. Classes that only share the name stay separate.
+    #[test]
+    fn merge_keeps_one_root_per_class() {
+        let mut entries = [pending_entry("A"), pending_entry("B")];
+        let (a, b) = ("file:///w/a.py", "file:///w/b.py");
+        let missing = merge_type_hierarchy(
+            &mut entries,
+            &[
+                class_query("A", "/w/a.py", 0),
+                class_query("A", "/w/a.py", 8),
+                class_query("A", "/w/b.py", 0),
+                class_query("A", "/w/link.py", 0),
+                class_query("A", "/w/link.py", 8),
+                class_query("B", "/w/a.py", 0),
+            ],
+            vec![
+                answer("A", &[(a, 0, 6)]),
+                answer("A", &[(a, 8, 6)]),
+                answer("A", &[(b, 0, 6)]),
+                answer("A", &[(a, 0, 6)]),
+                answer("A", &[(a, 8, 6)]),
+                answer("B", &[(a, 0, 6)]),
+            ],
+        );
+        assert_eq!(missing, "");
+        let positions = |entry: &SubsEntry| -> Vec<_> {
+            let roots = entry.roots.iter().map(|root| &root.node);
+            roots.map(|node| (node.uri.clone().unwrap(), node.line.unwrap())).collect()
+        };
+        let expected = [(a.to_string(), 0), (a.to_string(), 8), (b.to_string(), 0)];
+        assert_eq!(positions(&entries[0]), expected);
+        // Another symbol's entry is not affected.
+        assert_eq!(positions(&entries[1]), [(a.to_string(), 0)]);
     }
 
     #[tokio::test]

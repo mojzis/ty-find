@@ -772,7 +772,7 @@ impl DaemonServer {
             |item: TypeHierarchyItem| async move {
                 // Not retried when empty: that is the normal answer for a class
                 // with no neighbours, and `prepare` below proves ty is warm.
-                client.type_hierarchy_related(&item, direction).await
+                client.type_hierarchy_related(&item, direction).await.map(without_repeats)
             },
             direction,
             Self::workspace_uri_prefix(&params.workspace),
@@ -1214,6 +1214,16 @@ fn is_in_file(uri: &str, path: &Path) -> bool {
     Path::new(&percent_decode(uri.strip_prefix("file://").unwrap_or(uri))) == path
 }
 
+/// Drop classes that are in `items` more than once, keeping the order.
+///
+/// Seen once from ty 1.5.0 in projects with a symlinked file, and not
+/// reproduced since. The walk would show the second one as already expanded.
+fn without_repeats(mut items: Vec<TypeHierarchyItem>) -> Vec<TypeHierarchyItem> {
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(node_key(item)));
+    items
+}
+
 /// Identity of a definition: `(uri, selectionRange.start)`.
 ///
 /// `selectionRange` (the name token) rather than `range`, because `range`
@@ -1490,23 +1500,34 @@ mod tests {
         }
     }
 
+    fn class_item(uri: &str, line: u32, character: u32) -> TypeHierarchyItem {
+        use crate::lsp::protocol::{Position, Range};
+        let start = Position { line, character };
+        let range = Range { start: start.clone(), end: start };
+        TypeHierarchyItem {
+            name: "A".to_string(),
+            kind: SymbolKind::Class,
+            detail: None,
+            uri: uri.to_string(),
+            range: range.clone(),
+            selection_range: range,
+            tags: None,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    #[test]
+    fn a_class_returned_twice_is_kept_once() {
+        let (a, b) = ("file:///w/a.py", "file:///w/b.py");
+        let items = [(b, 3), (a, 3), (b, 3), (a, 9), (a, 3)];
+        let kept = without_repeats(items.map(|(uri, line)| class_item(uri, line, 6)).to_vec());
+        let kept: Vec<_> = kept.iter().map(node_key).collect();
+        assert_eq!(kept, [(b, 3), (a, 3), (a, 9)].map(|(uri, line)| (uri.to_string(), line, 6)));
+    }
+
     #[test]
     fn only_the_class_at_the_queried_position_is_kept() {
-        use crate::lsp::protocol::{Position, Range};
-        let item = |line, character| {
-            let start = Position { line, character };
-            let range = Range { start: start.clone(), end: start };
-            TypeHierarchyItem {
-                name: "A".to_string(),
-                kind: SymbolKind::Class,
-                detail: None,
-                uri: "file:///w/a.py".to_string(),
-                range: range.clone(),
-                selection_range: range,
-                tags: None,
-                extra: serde_json::Map::new(),
-            }
-        };
+        let item = |line, character| class_item("file:///w/a.py", line, character);
         let query = PositionQuery {
             label: "A".to_string(),
             file: PathBuf::from("/w/a.py"),

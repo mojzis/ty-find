@@ -553,6 +553,10 @@ mod tests {
             "from typing import (\n    Any,  # (x\n    Protocol as P,\n)\nclass A(P[int]): ...",
             "if True:\n    class A(\n        Sized,  # not (this, one)\n        Protocol,\n    ): ...",
             "class A(Generic[\"T)\"], Protocol): ...",
+            "from typing_extensions import Protocol\nclass A(Protocol): ...",
+            // Typing wins when a file imports both.
+            "from asyncio import Protocol\nfrom typing import Protocol\nclass A(Protocol): ...",
+            "from typing import Protocol\nfrom asyncio import Protocol\nclass A(Protocol): ...",
         ] {
             assert!(is_protocol(source), "{source}");
         }
@@ -572,7 +576,9 @@ mod tests {
             "class A(Base):  # (Protocol)\n    ...",
             "class A(P): ...",
             "class A(asyncio.Protocol): ...",
+            "class A(asyncio.protocols.Protocol): ...",
             "from asyncio import Protocol\nclass A(Protocol): ...",
+            "from asyncio import Protocol as P\nclass A(P): ...",
             "class A(Base): ...\nclass B(Protocol): ...",
         ] {
             assert!(!is_protocol(source), "{source}");

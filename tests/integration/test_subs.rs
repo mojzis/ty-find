@@ -289,8 +289,31 @@ async fn test_subs_file_and_dotted_names() {
     );
 }
 
-/// ty looks at another file when the path has an escape in it. That must be an
+/// The replacement class is at the same position in another file. That is not a
+/// problem with the path, and it must not stop the other symbols.
+#[tokio::test]
+async fn test_subs_drops_a_replacement_class_from_another_file() {
+    common::require_ty();
+    if !common::has_type_hierarchy() {
+        return;
+    }
+    let dir = project(&[
+        ("r.py", "# 1\n# 2\n# 3\n# 4\nclass Repl: ...\n"),
+        ("h.py", "from r import Repl\n\n\ndef swap(cls) -> type[Repl]:\n    return Repl\n"),
+        ("a.py", "from h import swap\n\n\n@swap\nclass Wrapped: ...\n\n\nclass Ok: ...\n"),
+    ]);
+    let out = stdout_in(dir.path(), &["subs", "Ok", "Wrapped"]);
+    let ok = "Ok (a.py:8:7)\n  (no subclasses)\n\n";
+    assert!(
+        out == format!("{ok}Wrapped (a.py:5:7)\n  (no subclasses)\n")
+            || out == format!("{ok}ty returned no type hierarchy for 'Wrapped'.\n"),
+        "{out}"
+    );
+}
+
+/// ty looks at another file when the path has URI syntax in it. That must be an
 /// error, not a tree without the subclasses.
+#[cfg(unix)]
 #[tokio::test]
 async fn test_subs_file_with_an_escape_in_the_path() {
     common::require_ty();
@@ -298,10 +321,17 @@ async fn test_subs_file_with_an_escape_in_the_path() {
         return;
     }
     let dir = tempfile::tempdir().expect("create a temporary directory");
-    let root = dir.path().canonicalize().expect("canonicalize").join("per%20cent");
-    write_project(&root, &[("a.py", "class Base: ...\nclass Mid(Base): ...\n")]);
+    let parent = dir.path().canonicalize().expect("canonicalize");
+    let source = "class Base: ...\nclass Mid(Base): ...\n";
+    // The file ty reads instead of the one in `per%20cent`, with the class at
+    // another position.
+    write_project(&parent.join("per cent"), &[("a.py", "\n\nclass Base: ...\n")]);
 
-    for format in ["human", "json"] {
+    for (name, format) in
+        [("per%20cent", "human"), ("per%20cent", "json"), ("hash#dir", "human"), ("q?dir", "human")]
+    {
+        let root = parent.join(name);
+        write_project(&root, &[("a.py", source)]);
         let (stdout, stderr, code) =
             run_in(&root, &["--format", format, "subs", "Base", "--file", "a.py"]);
         assert_eq!((stdout.as_str(), code), ("", 1), "{stderr}");

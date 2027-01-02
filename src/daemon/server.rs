@@ -790,20 +790,19 @@ impl DaemonServer {
             )
             .await?;
 
-            items.retain(|item| is_class_at(item, &query));
-
             let path = tokio::fs::canonicalize(&file_str)
                 .await
                 .with_context(|| format!("Failed to resolve path: {file_str}"))?;
-            if items.iter().any(|item| !is_in_file(&item.uri, &path)) {
+            if is_misread_as_uri(&path) && items.iter().any(|item| !is_in_file(&item.uri, &path)) {
                 anyhow::bail!(
                     "ty reported the class '{}' from {} in a different file. Paths containing \
-                     '%', '#' or '?' are not supported yet: \
+                     a '%' escape (such as %20), '#' or '?' are not supported yet: \
                      https://github.com/mojzis/ty-find/issues/190",
                     query.label,
                     path.display()
                 );
             }
+            items.retain(|item| is_class_at(item, &query) && is_in_file(&item.uri, &path));
 
             let source = tokio::fs::read_to_string(&file_str)
                 .await
@@ -1200,11 +1199,17 @@ fn is_class_at(item: &TypeHierarchyItem, query: &PositionQuery) -> bool {
     (start.line, start.character) == (query.line, query.column)
 }
 
-/// Whether `uri`, as ty returned it, is the file at `path` (canonicalized).
+/// Whether ty takes `path` for another file.
 ///
 /// tyf does not escape the URIs it sends, so ty reads `%XX`, `#` and `?` in a
-/// path as URI syntax and looks at another file, where it finds none of the
-/// project's other classes: <https://github.com/mojzis/ty-find/issues/190>.
+/// path as URI syntax. It then finds none of the project's other classes:
+/// <https://github.com/mojzis/ty-find/issues/190>.
+fn is_misread_as_uri(path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    path.contains(['#', '?']) || percent_decode(&path) != path
+}
+
+/// Whether `uri`, as ty returned it, is the file at `path` (canonicalized).
 fn is_in_file(uri: &str, path: &Path) -> bool {
     Path::new(&percent_decode(uri.strip_prefix("file://").unwrap_or(uri))) == path
 }
@@ -1522,6 +1527,7 @@ mod tests {
             ("/w/uni\u{f1}/a.py", "file:///w/uni%C3%B1/a.py"),
         ] {
             assert!(is_in_file(uri, Path::new(path)), "{path}");
+            assert!(!is_misread_as_uri(Path::new(path)), "{path}");
         }
         for (path, uri) in [
             ("/w/per%20cent/a.py", "file:///w/per%20cent/a.py"),
@@ -1530,7 +1536,10 @@ mod tests {
             ("/w/q?dir/a.py", "file:///w/q"),
         ] {
             assert!(!is_in_file(uri, Path::new(path)), "{path}");
+            assert!(is_misread_as_uri(Path::new(path)), "{path}");
         }
+        // A `%` that does not start an escape is only a character.
+        assert!(!is_misread_as_uri(Path::new("/w/100%/a.py")));
     }
 
     #[test]

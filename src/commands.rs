@@ -1713,6 +1713,12 @@ pub async fn handle_subs_command(
     Ok(output)
 }
 
+/// Where the class at the root of a tree is defined.
+#[cfg(unix)]
+fn root_position(root: &TypeHierarchyRoot) -> (Option<&str>, Option<u32>, Option<u32>) {
+    (root.node.uri.as_deref(), root.node.line, root.node.column)
+}
+
 /// Attach the daemon's trees to the entries of the symbols they belong to.
 ///
 /// A class that is already among the entry's roots is skipped: ty resolves
@@ -1734,10 +1740,7 @@ fn merge_type_hierarchy(
         } else if let Some(entry) = entries.iter_mut().find(|entry| entry.label == answer.label) {
             entry.status = SubsStatus::Found;
             for root in answer.roots {
-                let position = |root: &TypeHierarchyRoot| {
-                    (root.node.uri.clone(), root.node.line, root.node.column)
-                };
-                if !entry.roots.iter().any(|known| position(known) == position(&root)) {
+                if !entry.roots.iter().any(|known| root_position(known) == root_position(&root)) {
                     entry.roots.push(root);
                 }
             }

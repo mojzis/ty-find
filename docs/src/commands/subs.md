@@ -114,7 +114,9 @@ When there is no tree to show, the output says why:
   does not report the subclasses defined in them.
 - **Edits made while the daemon is running can be missed.** If a result does not
   match the code, run `tyf daemon stop` and query again.
-- **`--file` fails if the path contains a `%` escape, `#` or `?`**
+- **Paths with a space or another character that URIs escape need `--file`.**
+  Without it the command fails. With it, only a `%` escape (such as `%20`), `#`
+  or `?` in the path fails. Both are errors, never a partial tree
   ([#190](https://github.com/mojzis/ty-find/issues/190)).
 - **The tree stops 20 levels below the root.** There is no option to change this.
 - **Very large hierarchies can hit the 30-second timeout**, which is an error,

@@ -189,6 +189,32 @@ fn ty_find_binary_forwards_exit_codes() {
     assert!(err.contains("no-such-page"), "stderr should name the bad page:\n{err}");
 }
 
+/// With no `tyf` next to it and none on PATH there is nothing to hand off to:
+/// a runtime error, so exit 2 like every other one.
+#[cfg(unix)]
+#[test]
+fn ty_find_binary_exits_2_when_tyf_is_missing() {
+    let bin = cargo_bin("ty-find");
+    // A hard link in the same filesystem rather than a copy: executing a file
+    // this process has just written can fail with ETXTBSY while another test
+    // thread is mid-fork and still holds the write descriptor.
+    let bin_dir = bin.parent().expect("binary has a parent directory");
+    let alone = tempfile::tempdir_in(bin_dir).expect("tempdir");
+    let wrapper = alone.path().join("ty-find");
+    std::fs::hard_link(&bin, &wrapper).expect("failed to link ty-find");
+    let empty_path = tempfile::tempdir().expect("tempdir");
+
+    let output = Command::new(&wrapper)
+        .arg("guide")
+        .env("PATH", empty_path.path())
+        .output()
+        .expect("failed to run ty-find");
+
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr:\n{err}");
+    assert!(err.starts_with("ty-find: failed to run tyf: "), "got:\n{err}");
+}
+
 /// `/dev/full` fails every write with ENOSPC.
 #[cfg(target_os = "linux")]
 #[test]

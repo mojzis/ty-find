@@ -300,6 +300,11 @@ fn strip_code_fences(text: &str) -> String {
     lines.join("\n")
 }
 
+/// The sentence `find` reports for a symbol with no definition.
+pub fn no_definition_message(symbol: &str) -> String {
+    format!("No results found for: '{symbol}'")
+}
+
 impl OutputFormatter {
     #[cfg(test)]
     pub fn new(format: OutputFormat) -> Self {
@@ -327,6 +332,12 @@ impl OutputFormatter {
     /// Access the styler (used for error formatting from main).
     pub fn styler(&self) -> Styler {
         self.s
+    }
+
+    /// Whether the output is meant for programs (json, csv, paths), so stdout
+    /// must stay parseable and free of prose.
+    pub fn is_structured(&self) -> bool {
+        self.format != OutputFormat::Human
     }
 
     pub fn format_definitions(
@@ -414,8 +425,8 @@ impl OutputFormatter {
     ) -> String {
         if results.len() == 1 {
             let (symbol, locations) = &results[0];
-            if locations.is_empty() {
-                return self.s.error(&format!("No results found for: '{symbol}'"));
+            if locations.is_empty() && !self.is_structured() {
+                return self.s.error(&no_definition_message(symbol));
             }
             let query_info = format!("'{symbol}'");
             return self.format_definitions(locations, &query_info, cache);
@@ -426,11 +437,8 @@ impl OutputFormatter {
                 let mut output = String::new();
                 for (symbol, locations) in results {
                     if locations.is_empty() {
-                        let _ = writeln!(
-                            output,
-                            "{}",
-                            self.s.error(&format!("No results found for: '{symbol}'"))
-                        );
+                        let _ =
+                            writeln!(output, "{}", self.s.error(&no_definition_message(symbol)));
                         continue;
                     }
                     let _ = writeln!(output, "=== {} ===", self.s.symbol(symbol));
@@ -1813,6 +1821,51 @@ mod tests {
         let result = formatter.format_find_results(&results, &SourceCache::new());
 
         assert_eq!(result, "No results found for: 'missing'");
+    }
+
+    /// Render with each structured format, in the order json, csv, paths.
+    fn render_structured(render: impl Fn(&OutputFormatter) -> String) -> [String; 3] {
+        [OutputFormat::Json, OutputFormat::Csv, OutputFormat::Paths]
+            .map(|format| render(&OutputFormatter::new(format)))
+    }
+
+    #[test]
+    fn test_format_find_results_symbol_not_found_structured() {
+        let results = vec![("missing".to_string(), vec![])];
+        let [json, csv, paths] =
+            render_structured(|f| f.format_find_results(&results, &SourceCache::new()));
+
+        assert_eq!(json, "[]");
+        assert_eq!(csv, "file,line,column\n");
+        assert_eq!(paths, "");
+    }
+
+    #[test]
+    fn test_format_workspace_symbols_empty_structured() {
+        let [json, csv, paths] = render_structured(|f| f.format_workspace_symbols(&[]));
+
+        assert_eq!(json, "[]");
+        assert_eq!(csv, "name,kind,file,line,column\n");
+        assert_eq!(paths, "");
+    }
+
+    #[test]
+    fn test_format_document_symbols_empty_structured() {
+        let [json, csv, paths] = render_structured(|f| f.format_document_symbols(&[]));
+
+        assert_eq!(json, "[]");
+        assert_eq!(csv, "name,kind,line,column\n");
+        assert_eq!(paths, "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_format_members_results_empty_structured() {
+        let [json, csv, paths] = render_structured(|f| f.format_members_results(&[]));
+
+        assert_eq!(json, "[]");
+        assert_eq!(csv, "class,member,kind,signature,line,column\n");
+        assert_eq!(paths, "");
     }
 
     #[test]

@@ -469,3 +469,20 @@ async fn test_calls_on_a_class_reports_no_calls() {
     assert!(stdout.contains("OrderPipeline"), "got:\n{stdout}");
     assert!(stdout.contains("(no outgoing calls)"), "got:\n{stdout}");
 }
+
+/// Nothing found means no paths, so `--format paths` writes nothing at all —
+/// not a blank line, which a script would read as an empty path.
+#[tokio::test]
+async fn test_calls_paths_format_miss_is_zero_bytes() {
+    common::require_ty();
+    if !common::has_call_hierarchy() {
+        return;
+    }
+
+    for symbols in [&["nope_zz"][..], &["nope_zz", "nope_yy"][..]] {
+        let args = [&["--format", "paths", "calls"][..], symbols].concat();
+        let (stdout, stderr, status) = run_tyf_raw(&args);
+        assert_eq!(status.code(), Some(0), "{args:?} stderr:\n{stderr}");
+        assert_eq!(stdout, "", "{args:?}");
+    }
+}

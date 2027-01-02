@@ -1287,3 +1287,196 @@ async fn test_dotted_malformed_leading_trailing_dot() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Queries that match nothing: valid empty output in the structured formats,
+// with the human-readable sentence on stderr.
+// ---------------------------------------------------------------------------
+
+/// A scratch project: `a.py` with a function and a class, and an `empty.py`.
+///
+/// Every file exists before the first query, because the daemon can miss files
+/// created later (<https://github.com/mojzis/ty-find/issues/182>).
+fn miss_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let files = [
+        ("pyproject.toml", "[project]\nname = \"scratch\"\nversion = \"0.1.0\"\n"),
+        ("empty.py", ""),
+        (
+            "a.py",
+            "def helper():\n    return 1\n\n\nclass Widget:\n    def run(self):\n        return helper()\n",
+        ),
+    ];
+    for (name, content) in files {
+        std::fs::write(dir.path().join(name), content).expect("write scratch file");
+    }
+    dir
+}
+
+/// Run `tyf --format <format> <args>` inside `project`, assert exit code 0 and
+/// return `(stdout, stderr)`.
+fn run_in(project: &tempfile::TempDir, format: &str, args: &[&str]) -> (String, String) {
+    let output = cargo_bin_cmd!("tyf")
+        .current_dir(project.path())
+        .args(["--format", format])
+        .args(args)
+        .output()
+        .expect("failed to run tyf");
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
+    assert_eq!(output.status.code(), Some(0), "{format} {args:?}:\n{stdout}\n{stderr}");
+    (stdout, stderr)
+}
+
+/// Assert that `args` print `[]`, only `csv_header`, and zero bytes in json,
+/// csv and paths, with exactly `expected_stderr` on stderr each time.
+fn assert_empty_structured(
+    project: &tempfile::TempDir,
+    args: &[&str],
+    csv_header: &str,
+    expected_stderr: &str,
+) {
+    let (json, stderr) = run_in(project, "json", args);
+    let parsed: serde_json::Value = serde_json::from_str(&json)
+        .unwrap_or_else(|e| panic!("{args:?} printed invalid json ({e}):\n{json}"));
+    assert_eq!(parsed, serde_json::json!([]), "json {args:?}");
+    assert_eq!(stderr, expected_stderr, "json {args:?}");
+
+    // The blank line after the header is what every csv output ends with today.
+    let (csv, stderr) = run_in(project, "csv", args);
+    assert_eq!(csv, format!("{csv_header}\n\n"), "csv {args:?}");
+    assert_eq!(stderr, expected_stderr, "csv {args:?}");
+
+    let (paths, stderr) = run_in(project, "paths", args);
+    assert_eq!(paths, "", "paths {args:?}");
+    assert_eq!(stderr, expected_stderr, "paths {args:?}");
+}
+
+#[tokio::test]
+async fn test_find_miss_structured_is_empty() {
+    common::require_ty();
+    let project = miss_project();
+
+    for args in [&["find", "nope_zz"][..], &["find", "nope_zz", "--file", "a.py"][..]] {
+        assert_empty_structured(
+            &project,
+            args,
+            "file,line,column",
+            "No results found for: 'nope_zz'\n",
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_find_fuzzy_all_miss_structured_is_one_empty_document() {
+    common::require_ty();
+    let project = miss_project();
+    let header = "name,kind,file,line,column";
+
+    assert_empty_structured(
+        &project,
+        &["find", "--fuzzy", "nope_zz"],
+        header,
+        "No results found matching 'nope_zz'\n",
+    );
+    assert_empty_structured(
+        &project,
+        &["find", "--fuzzy", "nope_zz", "nope_yy"],
+        header,
+        "No results found matching 'nope_zz'\nNo results found matching 'nope_yy'\n",
+    );
+}
+
+#[tokio::test]
+async fn test_find_fuzzy_partial_miss_structured_keeps_only_matches_on_stdout() {
+    common::require_ty();
+    let project = miss_project();
+
+    for format in ["json", "csv", "paths"] {
+        let (stdout, stderr) = run_in(&project, format, &["find", "--fuzzy", "helper", "nope_zz"]);
+        // What `helper` prints on its own, under the multi-symbol heading.
+        let (match_only, _) = run_in(&project, format, &["find", "--fuzzy", "helper"]);
+        assert!(match_only.contains("a.py"), "{format} should find helper:\n{match_only}");
+        assert_eq!(stdout, format!("=== helper (1 match(es)) ===\n\n{match_only}"), "{format}");
+        assert_eq!(stderr, "No results found matching 'nope_zz'\n", "{format}");
+    }
+}
+
+#[tokio::test]
+async fn test_list_empty_file_structured_is_empty() {
+    common::require_ty();
+    let project = miss_project();
+
+    assert_empty_structured(
+        &project,
+        &["list", "empty.py"],
+        "name,kind,line,column",
+        "No symbols found in empty.py\n",
+    );
+}
+
+#[tokio::test]
+async fn test_members_without_a_class_structured_is_empty() {
+    common::require_ty();
+    let project = miss_project();
+    let header = "class,member,kind,signature,line,column";
+
+    assert_empty_structured(
+        &project,
+        &["members", "nope_zz"],
+        header,
+        "No symbol 'nope_zz' found in the project.\n",
+    );
+    assert_empty_structured(
+        &project,
+        &["members", "helper"],
+        header,
+        "'helper' is a function, not a class. Use 'show' instead.\n",
+    );
+}
+
+#[tokio::test]
+async fn test_members_partial_miss_structured_keeps_only_the_class_on_stdout() {
+    common::require_ty();
+    let project = miss_project();
+
+    let (stdout, stderr) = run_in(&project, "json", &["members", "Widget", "nope_zz"]);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("valid json");
+    assert_eq!(parsed["class_name"], "Widget");
+    assert_eq!(stderr, "No symbol 'nope_zz' found in the project.\n\n");
+}
+
+#[tokio::test]
+async fn test_paths_format_without_paths_is_zero_bytes() {
+    common::require_ty();
+    let project = miss_project();
+
+    for args in [
+        &["find", "nope_zz", "nope_yy"][..],
+        &["show", "nope_zz"][..],
+        &["show", "nope_zz", "nope_yy"][..],
+        &["refs", "nope_zz"][..],
+        &["refs", "nope_zz", "nope_yy"][..],
+        // A blank line in a.py: no symbol there, so no references.
+        &["refs", "--file", "a.py", "-l", "3", "-c", "1"][..],
+    ] {
+        let (stdout, _) = run_in(&project, "paths", args);
+        assert_eq!(stdout, "", "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn test_human_misses_stay_on_stdout() {
+    common::require_ty();
+    let project = miss_project();
+
+    for (args, expected) in [
+        (&["find", "nope_zz"][..], "No results found for: 'nope_zz'\n"),
+        (&["find", "--fuzzy", "nope_zz"][..], "No results found matching 'nope_zz'\n"),
+        (&["list", "empty.py"][..], "No symbols found in empty.py\n"),
+    ] {
+        let (stdout, stderr) = run_in(&project, "human", args);
+        assert_eq!(stdout, expected, "{args:?}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}

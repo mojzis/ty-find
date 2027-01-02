@@ -133,9 +133,32 @@ where
 
 /// Whether a class is not the project's own code: outside the workspace, or in
 /// a `site-packages` directory inside it (an in-project `.venv`).
+///
+/// ty percent-encodes its URIs and the prefix is not encoded, so the URI is
+/// decoded first. Otherwise a space in the workspace path would make every
+/// class external and the tree silently incomplete. The rest of tyf does not
+/// decode yet: <https://github.com/mojzis/ty-find/issues/190>.
 fn is_external(uri: &str, workspace_uri_prefix: &str) -> bool {
-    uri.strip_prefix(workspace_uri_prefix)
+    percent_decode(uri)
+        .strip_prefix(workspace_uri_prefix)
         .is_none_or(|relative| relative.split('/').any(|segment| segment == "site-packages"))
+}
+
+/// Replace each `%XX` with the byte it stands for. Anything else stays as it is.
+fn percent_decode(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let escaped = (first == b'%')
+            .then(|| tail.get(..2))
+            .flatten()
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        bytes.push(escaped.unwrap_or(first));
+        rest = if escaped.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Whether the class whose name starts at `line`/`column` (0-based) in `source`
@@ -498,6 +521,15 @@ mod tests {
         }
         // Only directories below the workspace root count.
         assert!(!is_external("file:///x/site-packages/p/a.py", "file:///x/site-packages/p/"));
+    }
+
+    #[test]
+    fn external_check_decodes_the_uris_ty_returns() {
+        let prefix = "file:///w/sp ace/\u{e9}/";
+        assert!(!is_external("file:///w/sp%20ace/%C3%A9/a.py", prefix));
+        assert!(!is_external("file:///w/sp ace/\u{e9}/a.py", prefix));
+        assert!(is_external("file:///w/other%20dir/a.py", prefix));
+        assert_eq!(percent_decode("100%/%zz%4"), "100%/%zz%4");
     }
 
     /// Check the first class in `source`.

@@ -109,6 +109,8 @@ When there is no tree to show, the output says why:
   reports "not found". They do appear in `--up` output, as `(external)`.
 - **Directories without `__init__.py` need ty 0.0.85 or newer.** An older `ty`
   does not report the subclasses defined in them.
+- **Edits made while the daemon is running can be missed.** If a result does not
+  match the code, run `tyf daemon stop` and query again.
 - **The tree stops 20 levels below the root.** There is no option to change this.
 - **Very large hierarchies can hit the 30-second timeout**, which is an error,
   never a partial tree. Raise it with the global option: `tyf --timeout 120 subs Base`.

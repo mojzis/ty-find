@@ -217,17 +217,19 @@ needs **no change in `tyf`**.
 - **The `ty` CLI** still has only `check`, `server`, `version` and `explain`:
   no navigation subcommands, so nothing overlaps with `tyf`.
 
-### Server capabilities `tyf` does not use yet
+### Server capabilities added since the floor
 
 Diffing the `initialize` result across versions shows what `ty` has added
-since the floor. None of it is needed by today's commands; these are options
-for new ones.
+since the floor. Apart from call hierarchy, none of it is needed by today's
+commands. Type hierarchy and implementation lookup are wired into the daemon
+behind capability gates (see Phase 5) but no command uses them yet; the rest
+are options for new commands.
 
 | capability | `0.0.18` | `0.0.49` | `0.0.73` | `1.0.0` | probed at `1.0.0` |
 |---|---|---|---|---|---|
-| `callHierarchyProvider` | – | yes | yes | yes | used by `tyf calls` |
-| `typeHierarchyProvider` | – | yes | yes | yes | `subtypes` of `Widget` → `Button`, `TextInput`; `supertypes` → `ABC` (in typeshed) |
-| `implementationProvider` | – | – | yes | yes | on `Shape` → `Shape`, `Circle`, `Rectangle`; on `Shape.area` → the base method and both overrides |
+| `callHierarchyProvider` | – | yes | yes | yes | used by `tyf calls`, from `0.0.41` |
+| `typeHierarchyProvider` | – | yes | yes | yes | daemon RPC `type_hierarchy`, from `0.0.20`; `subtypes` of `Widget` → `Button`, `TextInput`; `supertypes` → `ABC` (in typeshed) |
+| `implementationProvider` | – | – | yes | yes | daemon RPC `implementation`, from `0.0.64`; on `Shape` → `Shape`, `Circle`, `Rectangle`; on `Shape.area` → the base method and both overrides |
 | `renameProvider` (with `prepareProvider`) | yes | yes | yes | yes | not probed |
 | `workspace.fileOperations.willRename` | – | – | – | yes | not probed (import rewrites on file/folder move) |
 
@@ -235,6 +237,40 @@ Both hierarchy features are **nominal only**: asked about the `Drawable`
 protocol, `implementation` returns just the protocol's own method and
 `typeHierarchy/subtypes` returns nothing, although `Canvas` satisfies it
 structurally.
+
+## Phase 5 — type hierarchy and implementation boundaries
+
+Two more capabilities are newer than the floor. Their minimum versions are in
+`capabilities` in `ci/ty-versions.json`:
+
+| capability | last version without it | first version with it |
+|---|---|---|
+| `typeHierarchyProvider` | `0.0.19` | **`0.0.20`** |
+| `implementationProvider` | `0.0.63` | **`0.0.64`** |
+
+**Method.** For each version, `uvx ty@<version> server` was spawned directly
+(no `tyf`, no daemon) on a copy of `test_project/protocols.py`. The probe read
+the `initialize` result, opened the file, and then sent the requests whether or
+not the capability was advertised: `textDocument/prepareTypeHierarchy` on
+`Widget` (0-based `86:6`), `typeHierarchy/subtypes` and
+`typeHierarchy/supertypes` on the item it returned, and
+`textDocument/implementation` on `Shape.area` (`10:8`). `ty --version` was
+checked to match in each run.
+
+| ty | `typeHierarchyProvider` | `implementationProvider` | type hierarchy requests | `textDocument/implementation` |
+|---|---|---|---|---|
+| `0.0.18`, `0.0.19` | **absent** | absent | `-32601 Unknown request` | `-32601 Unknown request` |
+| `0.0.20`, `0.0.21`, `0.0.22`, `0.0.23`, `0.0.24`, `0.0.25`, `0.0.33`, `0.0.49`, `0.0.60`, `0.0.61`, `0.0.62`, `0.0.63` | `true` | **absent** | subtypes `Button`, `TextInput`; supertypes `ABC` (typeshed `abc.pyi`) | `-32601 Unknown request` |
+| `0.0.64`, `0.0.65`, `0.0.66`, `0.0.67`, `0.0.73`, `1.0.0` | `true` | `true` | same as above | 3 locations: `10:8`, `32:8`, `49:8` |
+
+Every version listed was run; none failed to install or start. Versions that
+are not listed were not probed, so the boundaries assume a capability does not
+disappear again between two probed versions.
+
+As with call hierarchy, the gate reads the advertised capability, never the
+version number; the minimum versions appear only in the error message and in the
+tests' skip checks. The blocking matrix includes `0.0.33`, which has type
+hierarchy but not implementation lookup.
 
 ## Curated CI matrix
 

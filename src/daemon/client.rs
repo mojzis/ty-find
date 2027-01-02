@@ -886,7 +886,7 @@ mod tests {
             "error": {
                 "code": -32005,
                 "message": "Feature not supported by the installed ty",
-                "data": { "feature": "type_hierarchy", "ty_version": "0.0.30" }
+                "data": { "feature": "future_feature", "ty_version": "0.0.30" }
             }
         }))
         .await;
@@ -907,9 +907,9 @@ mod tests {
             .expect_err("missing capability must be an error");
 
         let unsupported = err.downcast_ref::<UnsupportedByTy>().expect("still a typed error");
-        assert_eq!(unsupported.feature, "type_hierarchy");
+        assert_eq!(unsupported.feature, "future_feature");
         let rendered = unsupported.to_string();
-        assert!(rendered.contains("type_hierarchy"), "got: {rendered}");
+        assert!(rendered.contains("future_feature"), "got: {rendered}");
         assert!(rendered.contains("0.0.30"), "got: {rendered}");
 
         handle.await.expect("server task");

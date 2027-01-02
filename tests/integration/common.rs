@@ -39,10 +39,20 @@ pub fn require_ty() {
 /// so the `calls` suite has to gate on it rather than assume it.
 ///
 /// Mirrors `capabilities.call_hierarchy` in `ci/ty-versions.json`, the single
-/// source of truth for ty version data. Kept as a literal because integration
-/// tests do not read files at build time; change both together.
+/// source of truth for ty version data; change both together. A test below
+/// compares them.
 #[allow(dead_code)] // only the `calls` suite uses this
 pub const CALL_HIERARCHY_MIN_TY: (u32, u32, u32) = (0, 0, 41);
+
+/// The minimum `ty` version that supports `typeHierarchy/*`. Mirrors
+/// `capabilities.type_hierarchy` in `ci/ty-versions.json`.
+#[allow(dead_code)] // only the suites for type hierarchy use this
+pub const TYPE_HIERARCHY_MIN_TY: (u32, u32, u32) = (0, 0, 20);
+
+/// The minimum `ty` version that supports `textDocument/implementation`.
+/// Mirrors `capabilities.implementation` in `ci/ty-versions.json`.
+#[allow(dead_code)] // only the suites for implementation lookup use this
+pub const IMPLEMENTATION_MIN_TY: (u32, u32, u32) = (0, 0, 64);
 
 /// Read the installed `ty` version, preferring `ty` on PATH then `uvx ty` —
 /// the same resolution order the product uses.
@@ -160,7 +170,9 @@ pub fn daemon_pids(bin_path: &std::path::Path) -> std::collections::HashSet<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::parse_ty_version;
+    use super::{
+        parse_ty_version, CALL_HIERARCHY_MIN_TY, IMPLEMENTATION_MIN_TY, TYPE_HIERARCHY_MIN_TY,
+    };
 
     #[test]
     fn parses_ty_version_output() {
@@ -170,6 +182,23 @@ mod tests {
     #[test]
     fn parses_bare_version() {
         assert_eq!(parse_ty_version("0.0.41"), Some((0, 0, 41)));
+    }
+
+    /// The constants mirror `ci/ty-versions.json`; this is what keeps the two
+    /// from drifting apart.
+    #[test]
+    fn minimum_ty_versions_match_ci_version_data() {
+        let data: serde_json::Value =
+            serde_json::from_str(include_str!("../../ci/ty-versions.json"))
+                .expect("ci/ty-versions.json should be valid JSON");
+        for (key, expected) in [
+            ("call_hierarchy", CALL_HIERARCHY_MIN_TY),
+            ("type_hierarchy", TYPE_HIERARCHY_MIN_TY),
+            ("implementation", IMPLEMENTATION_MIN_TY),
+        ] {
+            let version = data["capabilities"][key].as_str().unwrap_or_default();
+            assert_eq!(parse_ty_version(version), Some(expected), "capabilities.{key}");
+        }
     }
 
     #[test]

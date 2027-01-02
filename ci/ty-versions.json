@@ -22,8 +22,10 @@
     "0.0.113", "0.0.114", "0.0.115", "1.0.0"
   ],
   "capabilities": {
-    "_comment": "Per-feature minimum ty versions, for features NOT available across the whole supported range. Empirically established, not guessed \u2014 see docs/dev/call-hierarchy-spike.md. Consumers: tests/integration/common.rs (skip gate) and src/daemon/protocol.rs (error message).",
-    "call_hierarchy": "0.0.41"
+    "_comment": "Per-feature minimum ty versions, for features NOT available across the whole supported range. Empirically established, not guessed \u2014 see docs/dev/call-hierarchy-spike.md and docs/dev/TY_VERSIONS.md. Consumers: tests/integration/common.rs (skip gate) and src/daemon/protocol.rs (error message).",
+    "call_hierarchy": "0.0.41",
+    "type_hierarchy": "0.0.20",
+    "implementation": "0.0.64"
   },
 
   "matrix": {

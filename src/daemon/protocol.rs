@@ -549,6 +549,26 @@ pub struct MembersParams {
 /// source of truth for ty version data; change both together.
 pub const CALL_HIERARCHY_MIN_TY: &str = "0.0.41";
 
+/// The `ty` version that first advertises `typeHierarchyProvider`.
+///
+/// Established empirically: `0.0.19` does not, `0.0.20` does. See
+/// `docs/dev/TY_VERSIONS.md`. Mirrors `capabilities.type_hierarchy` in
+/// `ci/ty-versions.json`; change both together.
+pub const TYPE_HIERARCHY_MIN_TY: &str = "0.0.20";
+
+/// The `ty` version that first advertises `implementationProvider`.
+///
+/// Established empirically: `0.0.63` does not, `0.0.64` does. See
+/// `docs/dev/TY_VERSIONS.md`. Mirrors `capabilities.implementation` in
+/// `ci/ty-versions.json`; change both together.
+pub const IMPLEMENTATION_MIN_TY: &str = "0.0.64";
+
+/// Feature slugs carried by the `unsupported_by_ty` error. The same names are
+/// the keys under `capabilities` in `ci/ty-versions.json`.
+pub const CALL_HIERARCHY_FEATURE: &str = "call_hierarchy";
+pub const TYPE_HIERARCHY_FEATURE: &str = "type_hierarchy";
+pub const IMPLEMENTATION_FEATURE: &str = "implementation";
+
 /// The installed `ty` lacks a capability tyf needs.
 ///
 /// Surfaced by the daemon as the `unsupported_by_ty` error and re-typed here so
@@ -573,7 +593,9 @@ impl UnsupportedByTy {
     /// degrade to a blank error.
     pub fn from_slug(slug: &str, ty_version: impl Into<String>) -> Self {
         let (feature, min_version) = match slug {
-            "call_hierarchy" => ("call hierarchy", CALL_HIERARCHY_MIN_TY),
+            CALL_HIERARCHY_FEATURE => ("call hierarchy", CALL_HIERARCHY_MIN_TY),
+            TYPE_HIERARCHY_FEATURE => ("type hierarchy", TYPE_HIERARCHY_MIN_TY),
+            IMPLEMENTATION_FEATURE => ("implementation lookup", IMPLEMENTATION_MIN_TY),
             other => (other, "a newer version"),
         };
         Self {
@@ -1286,6 +1308,32 @@ mod tests {
                 .unwrap_or_else(|e| panic!("Failed to deserialize {name}: {e}"));
             assert_eq!(method.as_str(), *name);
         }
+    }
+
+    #[test]
+    fn unsupported_by_ty_knows_every_gated_feature() {
+        for (slug, feature, min_version) in [
+            ("call_hierarchy", "call hierarchy", "0.0.41"),
+            ("type_hierarchy", "type hierarchy", "0.0.20"),
+            ("implementation", "implementation lookup", "0.0.64"),
+        ] {
+            let error = UnsupportedByTy::from_slug(slug, "0.0.18");
+            assert_eq!(error.feature, feature);
+            assert_eq!(error.min_version, min_version);
+            assert_eq!(error.ty_version, "0.0.18");
+        }
+    }
+
+    /// The constants mirror `ci/ty-versions.json`; this is what keeps the two
+    /// from drifting apart.
+    #[test]
+    fn minimum_ty_versions_match_ci_version_data() {
+        let data: serde_json::Value =
+            serde_json::from_str(include_str!("../../ci/ty-versions.json")).unwrap();
+        let capabilities = &data["capabilities"];
+        assert_eq!(capabilities["call_hierarchy"], CALL_HIERARCHY_MIN_TY);
+        assert_eq!(capabilities["type_hierarchy"], TYPE_HIERARCHY_MIN_TY);
+        assert_eq!(capabilities["implementation"], IMPLEMENTATION_MIN_TY);
     }
 
     #[test]

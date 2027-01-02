@@ -626,14 +626,15 @@ impl std::error::Error for UnsupportedByTy {}
 /// size, and the command exists to *save* an agent tokens.
 pub const MAX_CALL_DEPTH: u32 = 5;
 
-/// One resolved starting point for a call-hierarchy walk.
+/// One resolved position to query, shared by the batched position RPCs
+/// (`call_hierarchy`, `type_hierarchy`, `implementation`).
 ///
 /// `line`/`column` are 0-based and must already point at the symbol's **name
 /// token** — `ty` returns nothing for the `def`/`class` keyword. The CLI
 /// resolves this with the same `find_name_column` adjustment `show` and `refs`
 /// use.
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct CallHierarchyQuery {
+pub struct PositionQuery {
     /// Display label for output grouping (the symbol as the user typed it)
     pub label: String,
 
@@ -657,7 +658,7 @@ pub struct CallHierarchyParams {
     pub workspace: PathBuf,
 
     /// Starting points, resolved by the CLI
-    pub queries: Vec<CallHierarchyQuery>,
+    pub queries: Vec<PositionQuery>,
 
     /// Which way to walk
     pub direction: CallDirection,

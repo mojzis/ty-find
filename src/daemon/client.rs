@@ -22,10 +22,10 @@ use crate::debug::DebugLog;
 
 use super::protocol::{
     BatchReferencesParams, BatchReferencesQuery, BatchReferencesResult, CallDirection,
-    CallHierarchyParams, CallHierarchyQuery, CallHierarchyResult, DaemonRequest, DaemonResponse,
-    DefinitionParams, DefinitionResult, DocumentSymbolsParams, DocumentSymbolsResult, HoverParams,
-    HoverResult, InspectParams, InspectResult, MembersParams, MembersResult, Method, PingParams,
-    PingResult, ReferencesParams, ReferencesResult, ShutdownParams, ShutdownResult,
+    CallHierarchyParams, CallHierarchyResult, DaemonRequest, DaemonResponse, DefinitionParams,
+    DefinitionResult, DocumentSymbolsParams, DocumentSymbolsResult, HoverParams, HoverResult,
+    InspectParams, InspectResult, MembersParams, MembersResult, Method, PingParams, PingResult,
+    PositionQuery, ReferencesParams, ReferencesResult, ShutdownParams, ShutdownResult,
     UnsupportedByTy, WorkspaceSymbolsParams, WorkspaceSymbolsResult,
 };
 
@@ -264,6 +264,11 @@ impl DaemonClient {
         let response = self.send_request(method, params_value).await?;
 
         if let Some(error) = response.error {
+            // A missing ty capability must survive as a typed error: the CLI
+            // needs the installed version out of it, and its own exit code.
+            if let Some((feature, ty_version)) = error.as_unsupported_by_ty() {
+                return Err(UnsupportedByTy::from_slug(feature, ty_version).into());
+            }
             anyhow::bail!("Daemon error: {}", error.message);
         }
 
@@ -424,34 +429,16 @@ impl DaemonClient {
 
     /// Execute a call-hierarchy request: the daemon walks the whole tree and
     /// returns it finished.
-    ///
-    /// Unlike the other `execute_*` helpers this does not go through
-    /// [`Self::execute`], because the `unsupported_by_ty` error must survive as
-    /// a typed error rather than collapsing into a generic daemon-error string
-    /// — the CLI needs the `ty` version out of it.
     pub async fn execute_call_hierarchy(
         &mut self,
         workspace: PathBuf,
-        queries: Vec<CallHierarchyQuery>,
+        queries: Vec<PositionQuery>,
         direction: CallDirection,
         depth: u32,
         include_external: bool,
     ) -> Result<CallHierarchyResult> {
         let params = CallHierarchyParams { workspace, queries, direction, depth, include_external };
-        let params_value =
-            serde_json::to_value(params).context("Failed to serialize call_hierarchy params")?;
-
-        let response = self.send_request(Method::CallHierarchy, params_value).await?;
-
-        if let Some(error) = response.error {
-            if let Some((feature, ty_version)) = error.as_unsupported_by_ty() {
-                return Err(UnsupportedByTy::from_slug(feature, ty_version).into());
-            }
-            anyhow::bail!("Daemon error: {}", error.message);
-        }
-
-        let result = response.result.context("Response missing result field")?;
-        serde_json::from_value(result).context("Failed to deserialize call_hierarchy result")
+        self.execute(Method::CallHierarchy, params).await
     }
 
     /// Send a ping request to check daemon health.
@@ -821,8 +808,8 @@ mod tests {
         (handle, data)
     }
 
-    fn sample_call_query() -> CallHierarchyQuery {
-        CallHierarchyQuery {
+    fn sample_call_query() -> PositionQuery {
+        PositionQuery {
             label: "process_order".to_string(),
             file: PathBuf::from("orders.py"),
             line: 40,

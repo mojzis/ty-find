@@ -15,8 +15,7 @@ use crate::cli::output::{
 use crate::daemon::client::{ensure_daemon_running, spawn_daemon, DaemonClient, CLIENT_VERSION};
 #[cfg(unix)]
 use crate::daemon::protocol::{
-    BatchReferencesQuery, CallHierarchyEntry, CallHierarchyQuery, CallHierarchyResult,
-    MAX_CALL_DEPTH,
+    BatchReferencesQuery, CallHierarchyEntry, CallHierarchyResult, PositionQuery, MAX_CALL_DEPTH,
 };
 #[cfg(unix)]
 use crate::daemon::server::DaemonServer;
@@ -1437,14 +1436,14 @@ pub async fn handle_calls_command(
     // Symbols that resolved to nothing still get an entry, so the output says
     // which of several requested symbols was not found.
     let mut unresolved: Vec<String> = Vec::new();
-    let mut queries: Vec<CallHierarchyQuery> = Vec::new();
+    let mut queries: Vec<PositionQuery> = Vec::new();
     for q in resolved {
         if q.file.is_empty() {
             if !unresolved.contains(&q.label) {
                 unresolved.push(q.label);
             }
         } else {
-            queries.push(CallHierarchyQuery {
+            queries.push(PositionQuery {
                 label: q.label,
                 file: PathBuf::from(q.file),
                 line: q.line,

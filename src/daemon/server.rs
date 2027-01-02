@@ -29,7 +29,8 @@ use crate::daemon::protocol::{
     DefinitionParams, DefinitionResult, DiagnosticsResult, DocumentSymbolsParams,
     DocumentSymbolsResult, HoverParams, HoverResult, InspectParams, InspectResult, MemberInfo,
     MembersParams, MembersResult, Method, PingResult, ReferencesParams, ReferencesResult,
-    ShutdownResult, WorkspaceSymbolsParams, WorkspaceSymbolsResult, MAX_CALL_DEPTH,
+    ShutdownResult, WorkspaceSymbolsParams, WorkspaceSymbolsResult, CALL_HIERARCHY_FEATURE,
+    MAX_CALL_DEPTH,
 };
 use crate::lsp::client::TyLspClient;
 use crate::lsp::protocol::{
@@ -339,18 +340,7 @@ impl DaemonServer {
 
         let response = match result {
             Ok(value) => DaemonResponse::success(request.id, value),
-            // A missing ty capability is not an internal failure — it is a
-            // permanent, actionable condition, so it gets its own error code
-            // and carries the version the CLI should name.
-            Err(e) => {
-                let error = match e.downcast_ref::<CallHierarchyUnsupported>() {
-                    Some(unsupported) => {
-                        DaemonError::unsupported_by_ty("call_hierarchy", &unsupported.0)
-                    }
-                    None => DaemonError::internal_error(e.to_string()),
-                };
-                DaemonResponse::error(request.id, error)
-            }
+            Err(e) => DaemonResponse::error(request.id, to_daemon_error(&e)),
         };
         response.with_debug_trace(debug_trace)
     }
@@ -703,13 +693,11 @@ impl DaemonServer {
 
         let client = self.lsp_pool.get_or_create(params.workspace.clone()).await?;
 
-        // Capability gate. `ty` only gained call hierarchy in 0.0.41; on
-        // anything older `prepareCallHierarchy` is an unknown method. Report
-        // that as a structured error rather than an empty tree, which would be
-        // indistinguishable from "this function calls nothing".
-        if !client.supports_call_hierarchy() {
-            return Err(CallHierarchyUnsupported(client.ty_version().to_string()).into());
-        }
+        require_capability(
+            client.supports_call_hierarchy(),
+            CALL_HIERARCHY_FEATURE,
+            client.ty_version(),
+        )?;
 
         // Clamped at both ends: `--depth 0` would render a bare root and the
         // formatter would report "no calls" for a function that has some. The
@@ -1031,22 +1019,56 @@ impl DaemonServer {
     }
 }
 
-/// Marker error the call-hierarchy handler returns when `ty` never advertised
-/// `callHierarchyProvider`.
+/// Marker error a handler returns when `ty` never advertised the capability it
+/// needs.
 ///
-/// Carries the installed `ty` version so the response can name it. The request
-/// router turns this into a structured `unsupported_by_ty` error instead of the
-/// generic internal error every other failure maps to.
+/// Carries the installed `ty` version so the response can name it.
+/// [`to_daemon_error`] turns this into a structured `unsupported_by_ty` error
+/// instead of the generic internal error every other failure maps to.
 #[derive(Debug)]
-struct CallHierarchyUnsupported(String);
+struct UnsupportedCapability {
+    /// Feature slug, e.g. [`CALL_HIERARCHY_FEATURE`]
+    feature: &'static str,
+    ty_version: String,
+}
 
-impl std::fmt::Display for CallHierarchyUnsupported {
+impl std::fmt::Display for UnsupportedCapability {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ty {} does not support call hierarchy", self.0)
+        write!(f, "ty {} does not support {}", self.ty_version, self.feature.replace('_', " "))
     }
 }
 
-impl std::error::Error for CallHierarchyUnsupported {}
+impl std::error::Error for UnsupportedCapability {}
+
+/// Capability gate: fail unless the server advertised what `feature` needs.
+///
+/// On a `ty` without it the LSP method is unknown, and the client would see an
+/// empty result — indistinguishable from "nothing found". Handlers call this
+/// before opening a document or sending any request.
+fn require_capability(
+    advertised: bool,
+    feature: &'static str,
+    ty_version: &str,
+) -> Result<(), UnsupportedCapability> {
+    if advertised {
+        return Ok(());
+    }
+    Err(UnsupportedCapability { feature, ty_version: ty_version.to_string() })
+}
+
+/// Map a handler failure to the error sent on the wire.
+///
+/// A missing ty capability is not an internal failure — it is a permanent,
+/// actionable condition, so it gets its own error code and carries the version
+/// the CLI should name.
+fn to_daemon_error(error: &anyhow::Error) -> DaemonError {
+    match error.downcast_ref::<UnsupportedCapability>() {
+        Some(unsupported) => {
+            DaemonError::unsupported_by_ty(unsupported.feature, &unsupported.ty_version)
+        }
+        None => DaemonError::internal_error(error.to_string()),
+    }
+}
 
 /// Identity of a definition: `(uri, selectionRange.start)`.
 ///
@@ -1300,11 +1322,36 @@ async fn send_error_response<W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::protocol::{IMPLEMENTATION_FEATURE, TYPE_HIERARCHY_FEATURE};
 
     #[test]
     fn test_get_socket_path() {
         let path = DaemonServer::get_socket_path().expect("should return a valid socket path");
         assert!(path.to_string_lossy().contains("ty-find"));
+    }
+
+    #[test]
+    fn capability_gate_passes_when_advertised() {
+        assert!(require_capability(true, TYPE_HIERARCHY_FEATURE, "0.0.20").is_ok());
+    }
+
+    #[test]
+    fn missing_capability_maps_to_unsupported_by_ty() {
+        for feature in [CALL_HIERARCHY_FEATURE, TYPE_HIERARCHY_FEATURE, IMPLEMENTATION_FEATURE] {
+            let gate = require_capability(false, feature, "0.0.18")
+                .expect_err("a missing capability must be refused");
+            let error = to_daemon_error(&gate.into());
+            assert_eq!(error.code, -32005);
+            assert_eq!(error.as_unsupported_by_ty(), Some((feature, "0.0.18")));
+        }
+    }
+
+    #[test]
+    fn other_failures_map_to_internal_error() {
+        let error = to_daemon_error(&anyhow::anyhow!("inner").context("Invalid parameters"));
+        assert_eq!(error.code, -32603);
+        assert_eq!(error.message, DaemonError::internal_error("Invalid parameters").message);
+        assert_eq!(error.as_unsupported_by_ty(), None);
     }
 
     #[test]

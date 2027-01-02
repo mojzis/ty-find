@@ -95,7 +95,7 @@ assert_line_count() {
 echo "=== Cold-start reliability: pandas ==="
 for i in $(seq 1 $COLD_RUNS); do
     stop_daemon
-    output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame 2>&1)
+    output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame 2>&1) || true
     assert_output "pandas find DataFrame (run $i)" "Found 3 definition(s)" "$output"
 done
 echo "  pandas cold-start: done ($COLD_RUNS runs)"
@@ -105,7 +105,7 @@ echo ""
 echo "=== Cold-start reliability: django ==="
 for i in $(seq 1 $COLD_RUNS); do
     stop_daemon
-    output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet 2>&1)
+    output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet 2>&1) || true
     assert_output "django find QuerySet (run $i)" "Found 1 definition(s)" "$output"
 done
 echo "  django cold-start: done ($COLD_RUNS runs)"
@@ -123,62 +123,62 @@ TP2="$PROJECT_DIR/test_project2"
 
 # -- find (interleaved across all 4 workspaces) --
 
-output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame 2>&1) || true
 assert_output "pandas find DataFrame" "Found 3 definition(s)" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet 2>&1) || true
 assert_output "django find QuerySet" "Found 1 definition(s)" "$output"
 
-output=$("$TYF" --workspace "$TP1" find Animal 2>&1)
+output=$("$TYF" --workspace "$TP1" find Animal 2>&1) || true
 assert_output "test_project find Animal" "models.py" "$output"
 
-output=$("$TYF" --workspace "$TP2" find UserService 2>&1)
+output=$("$TYF" --workspace "$TP2" find UserService 2>&1) || true
 assert_output "test_project2 find UserService" "services.py" "$output"
 
 # switch back to large repos
-output=$(cd "$PANDAS_DIR" && "$TYF" find Series 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" find Series 2>&1) || true
 assert_output "pandas find Series (back)" "Found 2 definition(s)" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" find HttpRequest 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" find HttpRequest 2>&1) || true
 assert_output "django find HttpRequest (back)" "Found 1 definition(s)" "$output"
 
-output=$("$TYF" --workspace "$TP1" find create_dog 2>&1)
+output=$("$TYF" --workspace "$TP1" find create_dog 2>&1) || true
 assert_output "test_project find create_dog (back)" "models.py" "$output"
 
 # -- find --fuzzy --
 
-output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame --fuzzy 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame --fuzzy 2>&1) || true
 assert_line_count "pandas find fuzzy DataFrame" 10 "DataFrame" "$output"
 
-output=$("$TYF" --workspace "$TP1" find Dog --fuzzy 2>&1)
+output=$("$TYF" --workspace "$TP1" find Dog --fuzzy 2>&1) || true
 assert_output "test_project find fuzzy Dog" "Dog" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet --fuzzy 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet --fuzzy 2>&1) || true
 assert_output "django find fuzzy QuerySet" "QuerySet" "$output"
 
-output=$("$TYF" --workspace "$TP2" find User --fuzzy 2>&1)
+output=$("$TYF" --workspace "$TP2" find User --fuzzy 2>&1) || true
 assert_output "test_project2 find fuzzy User" "User" "$output"
 
 # -- show --
 
-output=$(cd "$PANDAS_DIR" && "$TYF" show DataFrame 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" show DataFrame 2>&1) || true
 assert_output "pandas show DataFrame" "Definition" "$output"
 
-output=$("$TYF" --workspace "$TP2" show User 2>&1)
+output=$("$TYF" --workspace "$TP2" show User 2>&1) || true
 assert_output "test_project2 show User" "services.py" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" show QuerySet 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" show QuerySet 2>&1) || true
 assert_output "django show QuerySet" "Definition" "$output"
 
-output=$("$TYF" --workspace "$TP1" show Animal 2>&1)
+output=$("$TYF" --workspace "$TP1" show Animal 2>&1) || true
 assert_output "test_project show Animal" "models.py" "$output"
 
 # -- show --doc (opt-in docstring) --
 
-output=$("$TYF" --workspace "$TP1" show Animal --doc 2>&1)
+output=$("$TYF" --workspace "$TP1" show Animal --doc 2>&1) || true
 assert_output "test_project show Animal --doc" "# Doc" "$output"
 
-output=$("$TYF" --workspace "$TP1" show Animal 2>&1)
+output=$("$TYF" --workspace "$TP1" show Animal 2>&1) || true
 # Without --doc, Doc section should NOT appear
 TOTAL=$((TOTAL + 1))
 if echo "$output" | grep -qF "# Doc"; then
@@ -190,24 +190,24 @@ fi
 
 # -- refs --
 
-output=$(cd "$PANDAS_DIR" && "$TYF" refs read_csv 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" refs read_csv 2>&1) || true
 assert_output "pandas refs read_csv" "reference(s) for: 'read_csv'" "$output"
 
-output=$("$TYF" --workspace "$TP1" refs Animal 2>&1)
+output=$("$TYF" --workspace "$TP1" refs Animal 2>&1) || true
 assert_output "test_project refs Animal" "reference(s) for: 'Animal'" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" refs reverse 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" refs reverse 2>&1) || true
 assert_output "django refs reverse" "reference(s) for: 'reverse'" "$output"
 
-output=$("$TYF" --workspace "$TP2" refs User 2>&1)
+output=$("$TYF" --workspace "$TP2" refs User 2>&1) || true
 assert_output "test_project2 refs User" "reference(s) for: 'User'" "$output"
 
 # -- members --
 
-output=$("$TYF" --workspace "$TP1" members Animal --file "$TP1/models.py" 2>&1)
+output=$("$TYF" --workspace "$TP1" members Animal --file "$TP1/models.py" 2>&1) || true
 assert_output "test_project members Animal" "speak" "$output"
 
-output=$("$TYF" --workspace "$TP2" members User --file "$TP2/services.py" 2>&1)
+output=$("$TYF" --workspace "$TP2" members User --file "$TP2/services.py" 2>&1) || true
 assert_output "test_project2 members User" "display_name" "$output"
 
 # -- list --
@@ -318,20 +318,20 @@ stop_daemon
 output=$(cd "$PANDAS_DIR" && "$TYF" list pandas/core/frame.py 2>&1)
 assert_output "pandas list" "DataFrame (Class)" "$output"
 
-output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame Series 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame Series 2>&1) || true
 assert_output "pandas find multi (DataFrame)" "Found 3 definition(s)" "$output"
 assert_output "pandas find multi (Series)" "Found 2 definition(s)" "$output"
 
-output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame --fuzzy 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" find DataFrame --fuzzy 2>&1) || true
 assert_line_count "pandas find fuzzy" 10 "DataFrame" "$output"
 
-output=$(cd "$PANDAS_DIR" && "$TYF" show DataFrame 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" show DataFrame 2>&1) || true
 assert_output "pandas show" "Definition" "$output"
 
-output=$(cd "$PANDAS_DIR" && "$TYF" show DataFrame --doc 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" show DataFrame --doc 2>&1) || true
 assert_output "pandas show --doc" "Signature" "$output"
 
-output=$(cd "$PANDAS_DIR" && "$TYF" refs read_csv 2>&1)
+output=$(cd "$PANDAS_DIR" && "$TYF" refs read_csv 2>&1) || true
 assert_output "pandas refs" "reference(s) for: 'read_csv'" "$output"
 
 echo "  all commands: done"
@@ -344,17 +344,17 @@ stop_daemon
 output=$(cd "$DJANGO_DIR" && "$TYF" list django/db/models/query.py 2>&1)
 assert_output "django list" "QuerySet" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet HttpResponse 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" find QuerySet HttpResponse 2>&1) || true
 assert_output "django find multi (QuerySet)" "Found 1 definition(s)" "$output"
 assert_output "django find multi (HttpResponse)" "Found 1 definition(s)" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" show QuerySet 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" show QuerySet 2>&1) || true
 assert_output "django show" "Definition" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" show QuerySet --doc 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" show QuerySet --doc 2>&1) || true
 assert_output "django show --doc" "Signature" "$output"
 
-output=$(cd "$DJANGO_DIR" && "$TYF" refs reverse 2>&1)
+output=$(cd "$DJANGO_DIR" && "$TYF" refs reverse 2>&1) || true
 assert_output "django refs" "reference(s) for: 'reverse'" "$output"
 
 echo "  all commands: done"

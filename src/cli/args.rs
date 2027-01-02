@@ -308,7 +308,8 @@ pub enum Commands {
         Each class is expanded once per tree and marked with an up-arrow when it is \
         met again. Classes outside the workspace or in site-packages are marked \
         (external) and not expanded. The tree stops 20 levels below the root; a \
-        class with more beyond that is marked (depth limit).\n\n\
+        class with more beyond that is marked (depth limit). A class whose subtree \
+        was cut by that limit is expanded again when it is met closer to the root.\n\n\
         Requires a ty with type-hierarchy support (ty 0.0.20 or newer).\n\n\
         Examples:\n  \
         tyf subs Widget                         # everything that inherits from it\n  \

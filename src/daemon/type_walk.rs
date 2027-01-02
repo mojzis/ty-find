@@ -31,6 +31,13 @@ struct Expansion {
 /// subtree was cut by the depth limit: when it is met again with more levels
 /// left, it is expanded again, because pointing at the cut subtree would hide
 /// classes that are within the limit.
+///
+/// Accepted limit: in an inheritance cycle, a class that points back at one
+/// still being expanded counts as complete, so with more than 20 levels some
+/// classes within the limit can be left out. ty breaks cycles in `.py` files
+/// but reports them in `.pyi` files. Treating a class in progress as cut would
+/// instead expand classes twice in ordinary small cycles, all for a hierarchy
+/// that Python itself rejects.
 pub struct TypeWalker<F> {
     /// Fetches the direct neighbours of a class in `direction`.
     fetch: F,
@@ -166,6 +173,9 @@ pub(super) fn percent_decode(text: &str) -> String {
 ///
 /// `ty` does not report this: the supertypes of a protocol class are just
 /// `object`. Inheriting from a protocol class does not make a class one.
+///
+/// The check goes by the name `Protocol`, so a class of that name from another
+/// library also counts. That only adds a note; the tree is not affected.
 pub fn is_protocol_class(source: &str, line: u32, column: u32) -> bool {
     let bases = class_bases(source, line, column);
     if bases.is_empty() {

@@ -71,7 +71,7 @@ Subclasses are sorted by file and line. With `--up`, base classes are in the ord
 
 | Marker | Meaning |
 |--------|---------|
-| `↑` | Already expanded elsewhere in this tree; its subclasses are shown there |
+| `↑` | Already expanded elsewhere in this tree; its subclasses are shown there. Exception: a class whose subtree was cut by the depth limit is expanded again when it is met closer to the root |
 | `(external)` | Defined outside the workspace or in `site-packages`; not expanded |
 | `(depth limit)` | Has more classes below it, more than 20 levels from the root. Query that class to see them |
 
@@ -105,13 +105,17 @@ When there is no tree to show, the output says why:
   the `draw` method the `Drawable` protocol asks for but does not inherit from
   it, so `tyf subs Drawable` does not list it. When listing subclasses, the
   output has a note if the class you asked for is a `Protocol`. With `--up`
-  there is no note, because nothing is missing from that list.
+  there is no note, because nothing is missing from that list. The check goes by
+  the name `Protocol`, so a class of that name from another library can also get
+  the note; the tree is not affected.
 - **Standard library classes cannot be looked up by name.** `tyf subs ValueError`
   reports "not found". They do appear in `--up` output, as `(external)`.
 - **Directories without `__init__.py` need ty 0.0.85 or newer.** An older `ty`
   does not report the subclasses defined in them.
 - **Edits made while the daemon is running can be missed.** If a result does not
   match the code, run `tyf daemon stop` and query again.
+- **`--file` fails if the path contains a `%` escape, `#` or `?`**
+  ([#190](https://github.com/mojzis/ty-find/issues/190)).
 - **The tree stops 20 levels below the root.** There is no option to change this.
 - **Very large hierarchies can hit the 30-second timeout**, which is an error,
   never a partial tree. Raise it with the global option: `tyf --timeout 120 subs Base`.

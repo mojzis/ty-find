@@ -140,7 +140,8 @@ imports.
 Each class is expanded once per tree and marked `↑` when it is met again.
 Classes outside the workspace or in `site-packages` are marked `(external)` and
 not expanded. The tree stops 20 levels below the root; a class with more beyond
-that is marked `(depth limit)`.
+that is marked `(depth limit)`. A class whose subtree was cut by that limit is
+expanded again when it is met closer to the root.
 
 Only inheritance counts: a class that matches a `Protocol` without inheriting
 from it is not shown. Standard library classes cannot be looked up by name.

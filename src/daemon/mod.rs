@@ -9,6 +9,7 @@ pub mod pidfile;
 pub mod pool;
 pub mod protocol;
 pub mod server;
+pub mod type_walk;
 
 // Re-export main types for convenience
 #[allow(unused_imports)]

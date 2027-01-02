@@ -629,6 +629,7 @@ pub fn get_socket_path() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::protocol::MAX_TYPE_DEPTH;
 
     #[test]
     fn test_client_version_matches_cargo_pkg() {
@@ -1137,32 +1138,31 @@ mod tests {
 
     #[tokio::test]
     async fn type_hierarchy_success_deserializes() {
-        let item = |name: &str, line: u32| {
+        let node = |name: &str, line: u32, children: serde_json::Value| {
             serde_json::json!({
                 "name": name, "kind": 5, "detail": "protocols", "uri": "file:///w/protocols.py",
-                "range": {
-                    "start": { "line": line, "character": 6 },
-                    "end": { "line": line, "character": 20 }
-                },
-                "selectionRange": {
-                    "start": { "line": line, "character": 6 },
-                    "end": { "line": line, "character": 12 }
-                }
+                "line": line, "column": 6,
+                "external": false, "deduped": false, "truncated": false,
+                "children": children
             })
         };
+        let mut button = node("Button", 113, serde_json::json!([]));
+        button["truncated"] = true.into();
+        let mut input = node("TextInput", 131, serde_json::json!([]));
+        input["deduped"] = true.into();
+        let library = serde_json::json!({
+            "name": "Lib", "kind": 5, "external": true, "deduped": false, "truncated": false
+        });
+        let mut widget = node("Widget", 86, serde_json::json!([button, input, library]));
+        widget["protocol"] = true.into();
+
         let result = type_hierarchy_against(serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": {
                 "direction": "subtypes",
                 "entries": [
-                    {
-                        "label": "Widget",
-                        "roots": [{
-                            "item": item("Widget", 86),
-                            "related": [item("Button", 113), item("TextInput", 131)]
-                        }]
-                    },
+                    { "label": "Widget", "roots": [widget] },
                     { "label": "calculate_total_area", "roots": [] }
                 ]
             }
@@ -1174,11 +1174,58 @@ mod tests {
         assert_eq!(result.entries.len(), 2);
         assert_eq!(result.entries[0].label, "Widget");
         let root = &result.entries[0].roots[0];
-        assert_eq!(root.item.name, "Widget");
-        let related: Vec<_> =
-            root.related.iter().map(|i| (i.name.as_str(), i.selection_range.start.line)).collect();
-        assert_eq!(related, [("Button", 113), ("TextInput", 131)]);
+        assert!(root.protocol);
+        assert_eq!(root.node.name, "Widget");
+        assert_eq!(root.node.uri.as_deref(), Some("file:///w/protocols.py"));
+        assert_eq!((root.node.line, root.node.column), (Some(86), Some(6)));
+        let children: Vec<_> = root
+            .node
+            .children
+            .iter()
+            .map(|c| (c.name.as_str(), c.line, c.external, c.deduped, c.truncated))
+            .collect();
+        assert_eq!(
+            children,
+            [
+                ("Button", Some(113), false, false, true),
+                ("TextInput", Some(131), false, true, false),
+                ("Lib", None, true, false, false),
+            ]
+        );
+        assert_eq!(result.entries[1].label, "calculate_total_area");
         assert!(result.entries[1].roots.is_empty());
+    }
+
+    /// The deepest tree the daemon sends must stay under the nesting limit of
+    /// `serde_json`.
+    #[tokio::test]
+    async fn type_hierarchy_at_the_depth_limit_deserializes() {
+        let mut node = serde_json::Value::Null;
+        for level in (0..=MAX_TYPE_DEPTH).rev() {
+            let children = if node.is_null() { vec![] } else { vec![node] };
+            node = serde_json::json!({
+                "name": format!("K{level}"), "kind": 5,
+                "external": false, "deduped": false, "truncated": false,
+                "children": children
+            });
+        }
+        node["protocol"] = false.into();
+        let result = type_hierarchy_against(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "direction": "subtypes",
+                "entries": [{ "label": "K0", "roots": [node] }]
+            }
+        }))
+        .await
+        .expect("a tree of the maximum depth should deserialize");
+
+        let mut deepest = &result.entries[0].roots[0].node;
+        while let Some(child) = deepest.children.first() {
+            deepest = child;
+        }
+        assert_eq!(deepest.name, "K20");
     }
 
     #[tokio::test]

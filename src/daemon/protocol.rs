@@ -14,7 +14,7 @@ use std::path::PathBuf;
 // Re-export LSP types that are used in responses
 pub use crate::lsp::protocol::{
     CallDirection, DocumentSymbol, Hover, Location, Range, SymbolInformation, SymbolKind,
-    TypeDirection, TypeHierarchyItem,
+    TypeDirection,
 };
 
 /// JSON-RPC 2.0 request from CLI to daemon.
@@ -635,6 +635,13 @@ impl std::error::Error for UnsupportedByTy {}
 /// size, and the command exists to *save* an agent tokens.
 pub const MAX_CALL_DEPTH: u32 = 5;
 
+/// How many levels below the root a type-hierarchy walk goes.
+///
+/// There is no smaller default: a missing indirect subclass is the problem the
+/// command solves. The limit also keeps the reply under `serde_json`'s nesting
+/// limit of 128, as each level adds two.
+pub const MAX_TYPE_DEPTH: u32 = 20;
+
 /// One resolved position to query, shared by the batched position RPCs
 /// (`call_hierarchy`, `type_hierarchy`, `implementation`).
 ///
@@ -769,15 +776,56 @@ pub struct TypeHierarchyParams {
     pub direction: TypeDirection,
 }
 
-/// One class and its direct supertypes or subtypes.
+/// One class in the returned type tree.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TypeNode {
+    /// Class name
+    pub name: String,
+
+    /// LSP symbol kind, `Class`
+    pub kind: SymbolKind,
+
+    /// Module name as `ty` reports it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+
+    /// `file://` URI of the definition. `None` for an external class, unless
+    /// it is the root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+
+    /// 0-based line of the name token. `None` whenever `uri` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+
+    /// 0-based column of the name token. `None` whenever `uri` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+
+    /// Defined outside the workspace or in a `site-packages` directory. Not
+    /// expanded, unless it is the root.
+    pub external: bool,
+
+    /// Already expanded elsewhere in this tree. Not expanded again.
+    pub deduped: bool,
+
+    /// Has neighbours that were left out because of [`MAX_TYPE_DEPTH`].
+    pub truncated: bool,
+
+    /// The direct supertypes or subtypes
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Self>,
+}
+
+/// The tree for one queried class.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct TypeHierarchyRoot {
-    /// The class at the queried position
-    pub item: TypeHierarchyItem,
+    /// Whether the class is itself a `Protocol`. Classes that only match it
+    /// structurally are not in the tree.
+    pub protocol: bool,
 
-    /// Its direct neighbours in the requested direction, as `ty` orders them.
-    /// Empty is a normal answer: the class has none.
-    pub related: Vec<TypeHierarchyItem>,
+    #[serde(flatten)]
+    pub node: TypeNode,
 }
 
 /// The type-hierarchy answer for one query.

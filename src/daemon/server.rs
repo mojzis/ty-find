@@ -34,6 +34,7 @@ use crate::daemon::protocol::{
     WorkspaceSymbolsParams, WorkspaceSymbolsResult, CALL_HIERARCHY_FEATURE, IMPLEMENTATION_FEATURE,
     MAX_CALL_DEPTH, TYPE_HIERARCHY_FEATURE,
 };
+use crate::daemon::type_walk::{is_protocol_class, TypeWalker};
 use crate::lsp::client::TyLspClient;
 use crate::lsp::protocol::{
     CallDirection, CallHierarchyItem, DocumentSymbol, Hover, Location, SymbolKind,
@@ -749,8 +750,11 @@ impl DaemonServer {
         Ok(serde_json::to_value(result)?)
     }
 
-    /// Handle a type-hierarchy request: the class at each position and its
-    /// direct supertypes or subtypes.
+    /// Handle a type-hierarchy request: resolve the class at each position,
+    /// then walk its supertypes or subtypes.
+    ///
+    /// The capability is checked before the queries are looked at, so a client
+    /// with nothing to ask still learns that `ty` is too old.
     async fn handle_type_hierarchy(&self, params: Value) -> Result<Value> {
         let params: TypeHierarchyParams =
             serde_json::from_value(params).context("Invalid type hierarchy parameters")?;
@@ -762,9 +766,21 @@ impl DaemonServer {
             client.ty_version(),
         )?;
 
+        let direction = params.direction;
+        let client = &client;
+        let mut walker = TypeWalker::new(
+            |item: TypeHierarchyItem| async move {
+                // Not retried when empty: that is the normal answer for a class
+                // with no neighbours, and `prepare` below proves ty is warm.
+                client.type_hierarchy_related(&item, direction).await
+            },
+            direction,
+            Self::workspace_uri_prefix(&params.workspace),
+        );
+
         let mut entries = Vec::with_capacity(params.queries.len());
         for query in params.queries {
-            let file_str = Self::open_query_document(&client, &params.workspace, &query).await?;
+            let file_str = Self::open_query_document(client, &params.workspace, &query).await?;
             let items = with_warmup(
                 "prepare type hierarchy",
                 &WARMUP_DELAYS,
@@ -774,17 +790,19 @@ impl DaemonServer {
             )
             .await?;
 
+            let source = tokio::fs::read_to_string(&file_str)
+                .await
+                .with_context(|| format!("Failed to read file: {file_str}"))?;
+            let protocol = is_protocol_class(&source, query.line, query.column);
+
             let mut roots = Vec::with_capacity(items.len());
-            for item in items {
-                // Not retried when empty: that is the normal answer for a class
-                // with no neighbours, and the prepare above proved ty is warm.
-                let related = client.type_hierarchy_related(&item, params.direction).await?;
-                roots.push(TypeHierarchyRoot { item, related });
+            for item in &items {
+                roots.push(TypeHierarchyRoot { protocol, node: walker.walk_root(item).await? });
             }
             entries.push(TypeHierarchyEntry { label: query.label, roots });
         }
 
-        let result = TypeHierarchyResult { direction: params.direction, entries };
+        let result = TypeHierarchyResult { direction, entries };
         Ok(serde_json::to_value(result)?)
     }
 
@@ -1162,7 +1180,12 @@ fn to_daemon_error(error: &anyhow::Error) -> DaemonError {
 /// `selectionRange` (the name token) rather than `range`, because `range`
 /// starts at the first decorator line and would make a decorated function look
 /// like a different node depending on how it was reached.
-type NodeKey = (String, u32, u32);
+pub(super) type NodeKey = (String, u32, u32);
+
+/// The [`NodeKey`] of a call or type hierarchy item.
+pub(super) fn node_key(item: &CallHierarchyItem) -> NodeKey {
+    (item.uri.clone(), item.selection_range.start.line, item.selection_range.start.character)
+}
 
 /// Breadth-first walker over the call graph.
 ///
@@ -1195,10 +1218,6 @@ struct CallWalker<'a> {
 }
 
 impl CallWalker<'_> {
-    fn key(item: &CallHierarchyItem) -> NodeKey {
-        (item.uri.clone(), item.selection_range.start.line, item.selection_range.start.character)
-    }
-
     /// Whether a definition lives outside the workspace root (stdlib,
     /// site-packages, vendored typeshed).
     fn is_external(&self, item: &CallHierarchyItem) -> bool {
@@ -1235,7 +1254,7 @@ impl CallWalker<'_> {
         self.expanded.clear();
 
         let mut root = self.leaf(item, Vec::new());
-        let key = Self::key(item);
+        let key = node_key(item);
         self.expanded.insert(key.clone(), self.depth);
         root.children = self.expand(item, &[key], 0).await?;
         Ok(root)
@@ -1288,7 +1307,7 @@ impl CallWalker<'_> {
                     continue;
                 }
 
-                let child_key = Self::key(child_item);
+                let child_key = node_key(child_item);
 
                 if path.contains(&child_key) {
                     let mut node = self.leaf(child_item, call_sites);

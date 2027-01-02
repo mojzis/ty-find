@@ -1752,7 +1752,8 @@ impl OutputFormatter {
             };
             let _ = writeln!(out, "  {}", self.s.dim(message));
         }
-        if root.protocol {
+        // Matching classes are missing from a list of subclasses only.
+        if root.protocol && direction == TypeDirection::Subtypes {
             let message = format!(
                 "({} is a Protocol: classes that match it without inheriting from it \
                  are not shown)",
@@ -4207,6 +4208,21 @@ mod subs_tests {
             render(OutputFormat::Human, vec![entry]).stdout,
             format!("A (/w/a.py:1:7)\n  B (/w/b.py:2:7)\n{note}")
         );
+    }
+
+    /// Nothing is missing from a list of superclasses, so the note would mislead.
+    #[test]
+    fn protocol_note_is_only_for_subclasses() {
+        let mut entry = found("A", vec![node("A", 0, vec![node("B", 1, vec![])])]);
+        entry.roots[0].protocol = true;
+        let result = SubsResult { direction: TypeDirection::Supertypes, entries: vec![entry] };
+        assert_eq!(
+            OutputFormatter::new(OutputFormat::Human).format_subs(&result).stdout,
+            "A (/w/a.py:1:7)\n  B (/w/b.py:2:7)\n"
+        );
+        let json = OutputFormatter::new(OutputFormat::Json).format_subs(&result).stdout;
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["entries"][0]["roots"][0]["protocol"], true);
     }
 
     fn one_of_each() -> Vec<SubsEntry> {

@@ -103,8 +103,9 @@ When there is no tree to show, the output says why:
 
 - **Protocols are matched by inheritance only.** In `test_project`, `Canvas` has
   the `draw` method the `Drawable` protocol asks for but does not inherit from
-  it, so `tyf subs Drawable` does not list it. The output has a note when the
-  class you asked for is a `Protocol`.
+  it, so `tyf subs Drawable` does not list it. When listing subclasses, the
+  output has a note if the class you asked for is a `Protocol`. With `--up`
+  there is no note, because nothing is missing from that list.
 - **Standard library classes cannot be looked up by name.** `tyf subs ValueError`
   reports "not found". They do appear in `--up` output, as `(external)`.
 - **Directories without `__init__.py` need ty 0.0.85 or newer.** An older `ty`

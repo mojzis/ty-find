@@ -43,8 +43,8 @@ uv run tyf refs UserService        # every usage, grouped by file
 uv run tyf show UserService.save   # signature and definition of one method
 ```
 
-A symbol that does not exist is reported on stderr with exit code 0; that
-is a clean miss, not an error. Exit 1 is an error, 2 a bad invocation, 3
-means the installed ty lacks a feature (upgrade ty).
+Looking up a symbol that does not exist exits 1, as in grep: a clean miss,
+not a failure. A bad invocation or an error exits 2. Exit code 3 means the
+installed ty lacks a feature (upgrade ty).
 
 next: run `uv run tyf guide use`

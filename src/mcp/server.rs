@@ -38,8 +38,8 @@ const INSTRUCTIONS: &str =
 /// A handler error becomes a *tool* error (`isError: true`) carrying the same
 /// message the CLI prints to stderr — a bad invocation or an unreachable
 /// daemon is the caller's problem to see, not a protocol fault. A query that
-/// simply matched nothing is a success with the "not found" text, matching the
-/// CLI's exit 0.
+/// simply matched nothing is a success with the "not found" text: the CLI's exit
+/// 1 for a miss has no counterpart here, so `CommandOutput::outcome` is ignored.
 fn tool_result(outcome: Result<CommandOutput>) -> CallToolResult {
     match outcome {
         Ok(output) => {

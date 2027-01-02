@@ -238,6 +238,14 @@ pub struct EnrichedReferencesResult {
     pub test_references: Option<TestReferencesSection>,
 }
 
+impl EnrichedReferencesResult {
+    /// Whether the query matched at all, counting test references even when
+    /// they are only reported as hidden (`total_count` leaves them out).
+    pub fn has_references(&self) -> bool {
+        self.total_count > 0 || self.test_references.as_ref().is_some_and(|t| t.total_count > 0)
+    }
+}
+
 /// Check whether a position (line, character) is inside a range (inclusive).
 fn position_in_range(range: &crate::lsp::protocol::Range, line: u32, character: u32) -> bool {
     if line < range.start.line || line > range.end.line {
@@ -559,9 +567,7 @@ impl OutputFormatter {
         result: &EnrichedReferencesResult,
         cache: &SourceCache,
     ) -> String {
-        if result.total_count == 0
-            && result.test_references.as_ref().is_none_or(|t| t.total_count == 0)
-        {
+        if !result.has_references() {
             return self.s.error(&format!("No results found for: '{}'", result.label));
         }
 
@@ -3344,6 +3350,22 @@ mod tests {
             remaining_count: 0,
             test_references: None,
         }
+    }
+
+    #[test]
+    fn has_references_counts_test_references_too() {
+        let tests_only = |total_count| EnrichedReferencesResult {
+            test_references: Some(TestReferencesSection {
+                total_count,
+                displayed: Vec::new(),
+                remaining_count: 0,
+            }),
+            ..make_enriched_result("foo", 0)
+        };
+        assert!(!make_enriched_result("foo", 0).has_references(), "no references at all");
+        assert!(!tests_only(0).has_references(), "an empty test section is not a hit");
+        assert!(make_enriched_result("foo", 1).has_references(), "non-test references only");
+        assert!(tests_only(2).has_references(), "hidden test references only");
     }
 
     #[test]

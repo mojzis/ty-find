@@ -23,6 +23,11 @@ tyf list <FILE>
 tyf list main.py
 ```
 
+## Exit code
+
+A file with no symbols exits 0; a file that cannot be read exits 2. See
+[Exit codes](overview.md#exit-codes).
+
 ## See also
 
 - [Commands Overview](overview.md)

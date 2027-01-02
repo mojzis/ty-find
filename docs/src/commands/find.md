@@ -63,8 +63,15 @@ Limitations:
 - **Module-qualified names (`module.func`) are not supported.**
 - **2+ dots is a usage error** (stderr message + nonzero exit); so is a leading
   or trailing dot (`.foo`, `foo.`).
-- A valid dotted query matching nothing exits 0 (normal "not found") with no
+- A valid dotted query matching nothing exits 1 (normal "not found") with no
   fallback to the bare member or container.
+
+## Exit code
+
+A name that matches nothing, bare or dotted, exits 1. With several names, the
+exit code is 1 only if all of them miss. A bare name with no exact match falls
+back to fuzzy matching, so a near miss can still return results and exit 0.
+See [Exit codes](overview.md#exit-codes).
 
 ## See also
 

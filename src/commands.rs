@@ -1,6 +1,7 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -248,9 +249,9 @@ fn dotted_usage_message(token: &str) -> String {
 
 /// A usage error: a malformed invocation (as opposed to a clean "not found").
 ///
-/// `main` prints the message verbatim to stderr and exits with a distinct
-/// nonzero code, so callers can tell a bad invocation apart from a query that
-/// simply matched nothing (which exits 0).
+/// `main` prints the message verbatim to stderr and exits 2. Runtime errors exit
+/// 2 as well; the missing `Error: ` prefix tells them apart. A query that simply
+/// matched nothing is not an error at all: see [`Outcome::Missed`].
 #[derive(Debug)]
 pub struct UsageError(pub String);
 
@@ -262,11 +263,38 @@ impl std::fmt::Display for UsageError {
 
 impl std::error::Error for UsageError {}
 
-/// Text a command produced, split by the stream the CLI writes it to.
+/// Whether a command found anything, which decides the CLI's exit code.
+///
+/// Set from the result data, never from the rendered text. Only the symbol
+/// lookups (`find`, `show`, `refs`, `members`) ever report a miss.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// At least one query returned a result, or the command is not a lookup.
+    /// Exits 0.
+    #[default]
+    Found,
+    /// No query returned a result. Exits 1, as in grep.
+    Missed,
+}
+
+impl Outcome {
+    /// `Found` when `found` holds, `Missed` otherwise.
+    fn from_found(found: bool) -> Self {
+        if found {
+            Self::Found
+        } else {
+            Self::Missed
+        }
+    }
+}
+
+/// Text a command produced, split by the stream the CLI writes it to, plus
+/// whether it found anything.
 ///
 /// Command handlers build one of these instead of printing directly, so both
 /// frontends render identical text from the same code: the CLI calls
 /// [`CommandOutput::emit`], the MCP bridge calls [`CommandOutput::combined`].
+/// Only the CLI looks at `outcome`; to the MCP bridge a miss is a plain success.
 #[derive(Debug, Default, Clone)]
 pub struct CommandOutput {
     /// Result text. Written to stdout verbatim, so producers include the
@@ -275,12 +303,15 @@ pub struct CommandOutput {
     /// Diagnostics that accompany a partial result (e.g. "'X' is a function,
     /// not a class"). Written to stderr verbatim.
     pub stderr: String,
+    /// Whether any query matched. The constructors default to `Found`; lookup
+    /// handlers override it with [`CommandOutput::with_outcome`].
+    pub outcome: Outcome,
 }
 
 impl CommandOutput {
     /// A result-only output.
     pub fn from_stdout(text: impl Into<String>) -> Self {
-        Self { stdout: text.into(), stderr: String::new() }
+        Self { stdout: text.into(), stderr: String::new(), outcome: Outcome::Found }
     }
 
     /// A result-only output ending in a newline, matching what `println!` wrote.
@@ -288,14 +319,24 @@ impl CommandOutput {
         Self::from_stdout(format!("{text}\n"))
     }
 
+    /// The same output, reporting `outcome`.
+    fn with_outcome(self, outcome: Outcome) -> Self {
+        Self { outcome, ..self }
+    }
+
     /// Write both streams, reproducing the CLI's original print behaviour.
-    pub fn emit(&self) {
+    ///
+    /// Flushes stdout, because `main` may end in `process::exit`, which runs no
+    /// destructors. A failed flush is returned; a failed write still panics
+    /// inside `print!`.
+    pub fn emit(&self) -> Result<()> {
         if !self.stderr.is_empty() {
             eprint!("{}", self.stderr);
         }
         if !self.stdout.is_empty() {
             print!("{}", self.stdout);
         }
+        std::io::stdout().flush().context("Failed to write output")
     }
 
     /// Both streams merged in the order a terminal shows them, for consumers
@@ -717,11 +758,7 @@ pub async fn handle_references_command(
             show_tests,
         )
         .await?;
-        let group = [enriched];
-        let cache = SourceCache::from_uris(reference_uris(&group)).await;
-        return Ok(CommandOutput::line(
-            &formatter.format_enriched_references_results(&group, &cache),
-        ));
+        return Ok(render_references(&[enriched], formatter).await);
     }
 
     let all_queries = collect_queries(queries, read_stdin)?;
@@ -762,16 +799,25 @@ pub async fn handle_references_command(
         log.log_reproduction_commands(workspace_root, &all_queries, &cmd);
     }
 
-    let cache = SourceCache::from_uris(reference_uris(&enriched_results)).await;
-    Ok(CommandOutput::line(
-        &formatter.format_enriched_references_results(&enriched_results, &cache),
-    ))
+    Ok(render_references(&enriched_results, formatter).await)
+}
+
+/// Render reference groups, a hit when any group has a reference.
+///
+/// Shared by both `refs` paths so a single position query and a batch of symbol
+/// queries agree on the text and on what counts as found.
+#[cfg(unix)]
+async fn render_references(
+    results: &[EnrichedReferencesResult],
+    formatter: &OutputFormatter,
+) -> CommandOutput {
+    let found = results.iter().any(EnrichedReferencesResult::has_references);
+    let cache = SourceCache::from_uris(reference_uris(results)).await;
+    CommandOutput::line(&formatter.format_enriched_references_results(results, &cache))
+        .with_outcome(Outcome::from_found(found))
 }
 
 /// Every file URI the given reference groups will display, main and test alike.
-///
-/// Shared by both `refs` paths so the source cache is built the same way for a
-/// single position query and a batch of symbol queries.
 #[cfg(unix)]
 fn reference_uris(results: &[EnrichedReferencesResult]) -> Vec<&str> {
     let mut uris = Vec::new();
@@ -891,6 +937,7 @@ pub async fn handle_find_command(
             let mut client = connect_daemon(timeout, debug_log.as_ref()).await?;
 
             let mut rendered = String::new();
+            let mut found = false;
             for symbol in symbols {
                 // Dotted query: resolve the container exactly, then match the
                 // member by prefix (fuzzy). Bare query: ty's fuzzy workspace search.
@@ -923,6 +970,7 @@ pub async fn handle_find_command(
                         formatter.styler().error(&format!("No results found matching '{symbol}'"))
                     );
                 } else {
+                    found = true;
                     if let Some(ref log) = debug_log {
                         log.log_result_summary(&format!(
                             "{} symbol(s) found matching '{symbol}' (fuzzy)",
@@ -949,7 +997,9 @@ pub async fn handle_find_command(
                     log.log_lsp_snippet(workspace_root, sym, 0, 0, "workspace/symbol");
                 }
             }
-            return Ok(CommandOutput::from_stdout(rendered));
+            return Ok(
+                CommandOutput::from_stdout(rendered).with_outcome(Outcome::from_found(found))
+            );
         }
     }
 
@@ -1024,7 +1074,9 @@ pub async fn handle_find_command(
     let cache =
         SourceCache::from_uris(results.iter().flat_map(|(_, locs)| locs).map(|l| l.uri.as_str()))
             .await;
-    Ok(CommandOutput::line(&formatter.format_find_results(&results, &cache)))
+    let found = results.iter().any(|(_, locations)| !locations.is_empty());
+    Ok(CommandOutput::line(&formatter.format_find_results(&results, &cache))
+        .with_outcome(Outcome::from_found(found)))
 }
 
 /// Find a symbol's location(s) using workspace symbols search.
@@ -1211,7 +1263,9 @@ pub async fn handle_show_command(
         }
     }
     let cache = SourceCache::from_uris(shown_uris).await;
-    Ok(CommandOutput::line(&formatter.format_show_results(&entries, &cache)))
+    let found = results.iter().any(|r| !r.definitions.is_empty());
+    Ok(CommandOutput::line(&formatter.format_show_results(&entries, &cache))
+        .with_outcome(Outcome::from_found(found)))
 }
 
 #[cfg(not(unix))]
@@ -1575,7 +1629,9 @@ pub async fn handle_members_command(
         let _ = writeln!(stdout, "{}", formatter.format_members_results(&valid_results));
     }
 
-    Ok(CommandOutput { stdout, stderr: diagnostics })
+    // A class without members is still a hit: the name resolved.
+    let outcome = Outcome::from_found(!valid_results.is_empty());
+    Ok(CommandOutput { stdout, stderr: diagnostics, outcome })
 }
 
 /// Look up a single class's members via the daemon.
@@ -1796,6 +1852,7 @@ mod tests {
         let output = CommandOutput {
             stdout: "the results\n".to_string(),
             stderr: "a diagnostic\n\n".to_string(),
+            outcome: Outcome::Found,
         };
         assert_eq!(output.combined(), "a diagnostic\n\nthe results\n");
     }
@@ -1803,6 +1860,21 @@ mod tests {
     #[test]
     fn command_output_combined_of_a_result_only_output_is_just_stdout() {
         assert_eq!(CommandOutput::line("only this").combined(), "only this\n");
+    }
+
+    /// `calls` and `list` rely on this: they never set an outcome, so they exit
+    /// 0 on an empty result.
+    #[test]
+    fn command_output_defaults_to_found() {
+        assert_eq!(CommandOutput::line("No symbols found").outcome, Outcome::Found);
+        assert_eq!(CommandOutput::from_stdout("").outcome, Outcome::Found);
+    }
+
+    #[test]
+    fn with_outcome_keeps_the_text() {
+        let output = CommandOutput::line("nothing").with_outcome(Outcome::from_found(false));
+        assert_eq!(output.outcome, Outcome::Missed);
+        assert_eq!(output.stdout, "nothing\n");
     }
 
     #[test]

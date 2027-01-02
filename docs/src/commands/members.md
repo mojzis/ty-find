@@ -90,6 +90,13 @@ source, it is marked `(unannotated)` rather than `Unknown`.
 - Type signatures come from hover, so they require ty to have analyzed the file
 - When a type cannot be resolved, the literal source annotation is shown in place of `Unknown`; `(unannotated)` marks a member with no source annotation
 
+## Exit code
+
+A name that matches no class exits 1. This includes a name that exists but is
+not a class, such as a function: a hint on stderr says so. With several names,
+the exit code is 1 only if all of them miss. A class with no public members
+exits 0. See [Exit codes](overview.md#exit-codes).
+
 ## See also
 
 - [Commands Overview](overview.md)

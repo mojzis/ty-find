@@ -5,7 +5,8 @@
 //! one has no logic of its own: it hands off to the `tyf` installed next to
 //! it (falling back to `tyf` on PATH), keeping the wheel from carrying the
 //! whole CLI twice. On Unix it `exec`s, so `tyf` inherits the process; on
-//! other platforms it waits and forwards the exit code.
+//! other platforms it waits and forwards the exit code. If `tyf` cannot be
+//! launched it exits 2, the code `tyf` uses for its own runtime errors.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -34,16 +35,16 @@ fn main() {
         use std::os::unix::process::CommandExt as _;
         let err = cmd.arg0("tyf").exec();
         eprintln!("ty-find: failed to run {}: {err}", tyf.display());
-        std::process::exit(1);
+        std::process::exit(2);
     }
 
     #[cfg(not(unix))]
     {
         match cmd.status() {
-            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+            Ok(status) => std::process::exit(status.code().unwrap_or(2)),
             Err(err) => {
                 eprintln!("ty-find: failed to run {}: {err}", tyf.display());
-                std::process::exit(1);
+                std::process::exit(2);
             }
         }
     }

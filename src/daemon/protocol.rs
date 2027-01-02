@@ -553,8 +553,8 @@ pub const CALL_HIERARCHY_MIN_TY: &str = "0.0.41";
 ///
 /// Surfaced by the daemon as the `unsupported_by_ty` error and re-typed here so
 /// the CLI can print an actionable message naming the version, rather than a
-/// generic daemon failure. Distinct from "symbol not found", which is a normal
-/// empty result and exits 0.
+/// generic daemon failure. Distinct from "symbol not found", which `calls`, the
+/// command that raises this, reports as a normal empty result with exit 0.
 #[derive(Debug)]
 pub struct UnsupportedByTy {
     /// Human-readable feature name (e.g. `"call hierarchy"`)

@@ -16,8 +16,10 @@ pub struct ErrorReport {
 /// Shared by both frontends so they cannot drift: the CLI prints the message
 /// and exits with the code, the MCP bridge puts the message in a tool error.
 ///
-/// The codes let a caller tell a bad invocation (2) and a missing `ty`
-/// capability (3) apart from a clean "not found", which is a success.
+/// As in grep, usage errors and runtime failures are both 2; the message tells
+/// them apart (runtime ones start with `Error: `). A missing `ty` capability is
+/// 3. A clean "not found" is not an error and never gets here: the handler
+/// reports it as `Outcome::Missed`, and `main` exits 1.
 pub fn classify_error(error: &anyhow::Error) -> ErrorReport {
     if let Some(usage) = error.downcast_ref::<crate::commands::UsageError>() {
         return ErrorReport { message: usage.0.clone(), exit_code: 2 };
@@ -26,7 +28,7 @@ pub fn classify_error(error: &anyhow::Error) -> ErrorReport {
     if let Some(unsupported) = error.downcast_ref::<crate::daemon::protocol::UnsupportedByTy>() {
         return ErrorReport { message: unsupported.to_string(), exit_code: 3 };
     }
-    ErrorReport { message: format!("Error: {}", format_error_chain(error)), exit_code: 1 }
+    ErrorReport { message: format!("Error: {}", format_error_chain(error)), exit_code: 2 }
 }
 
 /// Format the full anyhow error chain for display.
@@ -59,10 +61,10 @@ mod tests {
     }
 
     #[test]
-    fn runtime_errors_get_the_error_prefix_and_exit_one() {
+    fn runtime_errors_get_the_error_prefix_and_exit_two() {
         let report = classify_error(&anyhow::anyhow!("inner").context("outer"));
         assert_eq!(report.message, "Error: outer\n  Caused by: inner");
-        assert_eq!(report.exit_code, 1);
+        assert_eq!(report.exit_code, 2);
     }
 
     #[test]

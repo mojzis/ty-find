@@ -197,8 +197,8 @@ fn test_empty_batch_is_a_tool_error() {
     );
 }
 
-/// A well-formed query that matches nothing is a normal success result on the
-/// CLI (exit 0) and must stay one over MCP.
+/// A well-formed query that matches nothing is a miss on the CLI (exit 1), not
+/// an error (exit 2). Over MCP it must be a success result.
 #[test]
 fn test_valid_query_matching_nothing_is_not_an_error() {
     common::require_ty();
@@ -280,7 +280,7 @@ fn test_list() {
 }
 
 /// `members` on a non-class writes its diagnostic to stderr on the CLI and
-/// still exits 0. The bridge has one text channel, so the diagnostic must
+/// exits 1, a miss. The bridge has one text channel, so the diagnostic must
 /// reach the caller — as a success, not a tool error.
 #[test]
 fn test_members_on_a_function_reports_the_diagnostic_as_success() {

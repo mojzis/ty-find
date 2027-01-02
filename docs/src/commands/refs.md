@@ -78,8 +78,16 @@ Limitations:
 - **2+ dots is a usage error** (stderr message + nonzero exit); so is a leading
   or trailing dot (`.foo`, `foo.`). `file:line:col` positions are unaffected —
   dots in a file path are not treated as dotted notation.
-- A valid dotted query matching nothing exits 0 (normal "not found") with no
+- A valid dotted query matching nothing exits 1 (normal "not found") with no
   fallback.
+
+## Exit code
+
+A query with no references, bare or dotted, exits 1. With several queries, the
+exit code is 1 only if all of them miss. The declaration counts as a reference,
+so a symbol that exists but is never used exits 0. References in test files
+count too, even when the output only says how many were hidden. See
+[Exit codes](overview.md#exit-codes).
 
 ## See also
 

@@ -258,6 +258,30 @@ mod tests {
         }
     }
 
+    /// A page's prose with line wraps collapsed, so a phrase assertion does not
+    /// depend on where the page breaks its lines.
+    fn unwrapped(page: Page) -> String {
+        page.text().split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn setup_gives_a_miss_and_an_error_their_own_exit_codes() {
+        let text = unwrapped(Page::Setup);
+        assert!(text.contains("does not exist exits 1"), "setup should say a miss exits 1");
+        assert!(text.contains("an error exits 2"), "setup should say an error exits 2");
+        assert!(!text.contains("exit code 0"), "setup must not say a miss has exit code 0");
+    }
+
+    #[test]
+    fn use_gives_the_miss_code_and_names_the_commands_that_exit_0_on_empty() {
+        let text = unwrapped(Page::Use);
+        assert!(text.contains("does not exist exits 1"), "use should say a miss exits 1");
+        assert!(
+            text.contains("`calls` and `list` exit 0"),
+            "use should name the commands that exit 0 on an empty result"
+        );
+    }
+
     // --- Extraction ---
 
     #[test]

@@ -186,7 +186,8 @@ pub enum SymbolTag {
 // `docs/dev/call-hierarchy-spike.md` for the observed responses.
 
 /// A node in the call hierarchy: a callable that can be expanded in either
-/// direction.
+/// direction. Type hierarchy items have the same shape, see
+/// [`TypeHierarchyItem`].
 ///
 /// `extra` captures any field the server sends that is not modelled here (the
 /// LSP spec allows an opaque `data` field a server may require back verbatim).
@@ -260,13 +261,30 @@ impl CallDirection {
     }
 }
 
-/// Params for `textDocument/prepareCallHierarchy`.
-#[derive(Serialize, Deserialize)]
-pub struct CallHierarchyPrepareParams {
-    #[serde(flatten)]
-    pub text_document_position_params: TextDocumentPositionParams,
-    #[serde(rename = "workDoneToken", skip_serializing_if = "Option::is_none")]
-    pub work_done_token: Option<String>,
+// Type hierarchy support
+
+/// A class in the type hierarchy. LSP gives it the same fields as a call
+/// hierarchy item; `kind` is `Class` and `detail` is the module name.
+pub type TypeHierarchyItem = CallHierarchyItem;
+
+/// Which way to look in the type hierarchy.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeDirection {
+    /// The classes this class inherits from.
+    Supertypes,
+    /// The classes that inherit from this class.
+    Subtypes,
+}
+
+impl TypeDirection {
+    /// The LSP method name for this direction.
+    pub fn lsp_method(self) -> &'static str {
+        match self {
+            Self::Supertypes => "typeHierarchy/supertypes",
+            Self::Subtypes => "typeHierarchy/subtypes",
+        }
+    }
 }
 
 // Hover request params
@@ -386,6 +404,44 @@ mod tests {
         let children = symbol.children.unwrap();
         assert_eq!(children.len(), 1);
         assert!(matches!(children[0].kind, SymbolKind::Method));
+    }
+
+    /// The item is the reply of ty 0.0.20 for `Widget` in
+    /// `test_project/protocols.py`, plus a `data` field ty does not send yet.
+    #[test]
+    fn type_hierarchy_item_round_trips_with_unknown_fields() {
+        let reply = serde_json::json!({
+            "name": "Widget",
+            "kind": 5,
+            "detail": "protocols",
+            "uri": "file:///w/protocols.py",
+            "range": {
+                "start": { "line": 86, "character": 6 },
+                "end": { "line": 86, "character": 17 }
+            },
+            "selectionRange": {
+                "start": { "line": 86, "character": 6 },
+                "end": { "line": 86, "character": 12 }
+            },
+            "data": { "opaque": [1, 2] }
+        });
+        let item: TypeHierarchyItem = serde_json::from_value(reply.clone()).unwrap();
+        assert_eq!(item.name, "Widget");
+        assert_eq!(item.kind, SymbolKind::Class);
+        assert_eq!(item.detail.as_deref(), Some("protocols"));
+        assert_eq!(item.selection_range.start.line, 86);
+        assert_eq!(serde_json::to_value(&item).unwrap(), reply);
+    }
+
+    #[test]
+    fn type_direction_maps_to_lsp_methods_and_wire_names() {
+        for (direction, method, wire) in [
+            (TypeDirection::Supertypes, "typeHierarchy/supertypes", "supertypes"),
+            (TypeDirection::Subtypes, "typeHierarchy/subtypes", "subtypes"),
+        ] {
+            assert_eq!(direction.lsp_method(), method);
+            assert_eq!(serde_json::to_value(direction).unwrap(), wire);
+        }
     }
 
     #[test]

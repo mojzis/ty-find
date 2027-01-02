@@ -27,14 +27,17 @@ use crate::daemon::protocol::{
     BatchReferencesEntry, BatchReferencesParams, BatchReferencesResult, CallHierarchyEntry,
     CallHierarchyParams, CallHierarchyResult, CallNode, DaemonError, DaemonRequest, DaemonResponse,
     DefinitionParams, DefinitionResult, DiagnosticsResult, DocumentSymbolsParams,
-    DocumentSymbolsResult, HoverParams, HoverResult, InspectParams, InspectResult, MemberInfo,
-    MembersParams, MembersResult, Method, PingResult, ReferencesParams, ReferencesResult,
-    ShutdownResult, WorkspaceSymbolsParams, WorkspaceSymbolsResult, CALL_HIERARCHY_FEATURE,
-    MAX_CALL_DEPTH,
+    DocumentSymbolsResult, HoverParams, HoverResult, ImplementationEntry, ImplementationParams,
+    ImplementationResult, InspectParams, InspectResult, MemberInfo, MembersParams, MembersResult,
+    Method, PingResult, PositionQuery, ReferencesParams, ReferencesResult, ShutdownResult,
+    TypeHierarchyEntry, TypeHierarchyParams, TypeHierarchyResult, TypeHierarchyRoot,
+    WorkspaceSymbolsParams, WorkspaceSymbolsResult, CALL_HIERARCHY_FEATURE, IMPLEMENTATION_FEATURE,
+    MAX_CALL_DEPTH, TYPE_HIERARCHY_FEATURE,
 };
 use crate::lsp::client::TyLspClient;
 use crate::lsp::protocol::{
     CallDirection, CallHierarchyItem, DocumentSymbol, Hover, Location, SymbolKind,
+    TypeHierarchyItem,
 };
 
 /// Default warmup delays (ms) for LSP operations that may return empty on cold start.
@@ -317,6 +320,8 @@ impl DaemonServer {
             Method::Inspect => self.handle_inspect(request.params).await,
             Method::Members => self.handle_members(request.params).await,
             Method::CallHierarchy => self.handle_call_hierarchy(request.params).await,
+            Method::TypeHierarchy => self.handle_type_hierarchy(request.params).await,
+            Method::Implementation => self.handle_implementation(request.params).await,
             Method::Diagnostics => self.handle_diagnostics(request.params).await,
             Method::Ping => self.handle_ping(request.params).await,
             Method::Shutdown => self.handle_shutdown(request.params).await,
@@ -372,6 +377,8 @@ impl DaemonServer {
             Method::CallHierarchy => {
                 Some("textDocument/prepareCallHierarchy + callHierarchy/*Calls")
             }
+            Method::TypeHierarchy => Some("textDocument/prepareTypeHierarchy + typeHierarchy/*"),
+            Method::Implementation => Some("textDocument/implementation"),
             Method::Ping | Method::Shutdown | Method::Diagnostics => None,
         }
     }
@@ -716,9 +723,8 @@ impl DaemonServer {
 
         let mut entries = Vec::with_capacity(params.queries.len());
         for query in &params.queries {
-            let resolved = Self::resolve_file(&params.workspace, query.file.clone());
-            let file_str = resolved.to_string_lossy().to_string();
-            walker.client.open_document(&file_str).await?;
+            let file_str =
+                Self::open_query_document(walker.client, &params.workspace, query).await?;
 
             // Cold start returns null here exactly like every other query path,
             // so an empty result is retried before being believed.
@@ -741,6 +747,87 @@ impl DaemonServer {
 
         let result = CallHierarchyResult { direction: params.direction, depth, entries };
         Ok(serde_json::to_value(result)?)
+    }
+
+    /// Handle a type-hierarchy request: the class at each position and its
+    /// direct supertypes or subtypes.
+    async fn handle_type_hierarchy(&self, params: Value) -> Result<Value> {
+        let params: TypeHierarchyParams =
+            serde_json::from_value(params).context("Invalid type hierarchy parameters")?;
+
+        let client = self.lsp_pool.get_or_create(params.workspace.clone()).await?;
+        require_capability(
+            client.supports_type_hierarchy(),
+            TYPE_HIERARCHY_FEATURE,
+            client.ty_version(),
+        )?;
+
+        let mut entries = Vec::with_capacity(params.queries.len());
+        for query in params.queries {
+            let file_str = Self::open_query_document(&client, &params.workspace, &query).await?;
+            let items = with_warmup(
+                "prepare type hierarchy",
+                &WARMUP_DELAYS,
+                |items: &Vec<TypeHierarchyItem>| !items.is_empty(),
+                || client.prepare_type_hierarchy(&file_str, query.line, query.column),
+                None,
+            )
+            .await?;
+
+            let mut roots = Vec::with_capacity(items.len());
+            for item in items {
+                // Not retried when empty: that is the normal answer for a class
+                // with no neighbours, and the prepare above proved ty is warm.
+                let related = client.type_hierarchy_related(&item, params.direction).await?;
+                roots.push(TypeHierarchyRoot { item, related });
+            }
+            entries.push(TypeHierarchyEntry { label: query.label, roots });
+        }
+
+        let result = TypeHierarchyResult { direction: params.direction, entries };
+        Ok(serde_json::to_value(result)?)
+    }
+
+    /// Handle an implementation request: the locations `ty` reports for each
+    /// position.
+    async fn handle_implementation(&self, params: Value) -> Result<Value> {
+        let params: ImplementationParams =
+            serde_json::from_value(params).context("Invalid implementation parameters")?;
+
+        let client = self.lsp_pool.get_or_create(params.workspace.clone()).await?;
+        require_capability(
+            client.supports_implementation(),
+            IMPLEMENTATION_FEATURE,
+            client.ty_version(),
+        )?;
+
+        let mut entries = Vec::with_capacity(params.queries.len());
+        for query in params.queries {
+            let file_str = Self::open_query_document(&client, &params.workspace, &query).await?;
+            let locations = with_warmup(
+                "implementation",
+                &WARMUP_DELAYS,
+                |locations: &Vec<Location>| !locations.is_empty(),
+                || client.goto_implementation(&file_str, query.line, query.column),
+                None,
+            )
+            .await?;
+            entries.push(ImplementationEntry { label: query.label, locations });
+        }
+
+        Ok(serde_json::to_value(ImplementationResult { entries })?)
+    }
+
+    /// Open the file a query points at and return its resolved path.
+    async fn open_query_document(
+        client: &TyLspClient,
+        workspace: &std::path::Path,
+        query: &PositionQuery,
+    ) -> Result<String> {
+        let resolved = Self::resolve_file(workspace, query.file.clone());
+        let file_str = resolved.to_string_lossy().to_string();
+        client.open_document(&file_str).await?;
+        Ok(file_str)
     }
 
     /// The `file://` URI prefix that marks a definition as inside the workspace.
@@ -1322,7 +1409,6 @@ async fn send_error_response<W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::protocol::{IMPLEMENTATION_FEATURE, TYPE_HIERARCHY_FEATURE};
 
     #[test]
     fn test_get_socket_path() {
@@ -1352,6 +1438,26 @@ mod tests {
         assert_eq!(error.code, -32603);
         assert_eq!(error.message, DaemonError::internal_error("Invalid parameters").message);
         assert_eq!(error.as_unsupported_by_ty(), None);
+    }
+
+    /// Parameters are checked before any ty process is started, so this needs
+    /// no ty. The reply must carry the request's own id.
+    #[tokio::test]
+    async fn invalid_parameters_are_named_in_the_error() {
+        let server = DaemonServer::new(PathBuf::from("/tmp/ty-find-invalid-params-test.sock"));
+        for (method, message) in [
+            (Method::CallHierarchy, "Invalid call hierarchy parameters"),
+            (Method::TypeHierarchy, "Invalid type hierarchy parameters"),
+            (Method::Implementation, "Invalid implementation parameters"),
+        ] {
+            let request = DaemonRequest::with_id(7, method, serde_json::json!({}));
+            let response = server.handle_request(request).await;
+            assert_eq!(response.id, 7);
+            assert!(response.result.is_none());
+            let error = response.error.expect("empty parameters must be refused");
+            assert_eq!(error.code, -32603);
+            assert_eq!(error.message, message);
+        }
     }
 
     #[test]

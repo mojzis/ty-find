@@ -28,7 +28,8 @@
 
 **ty capability gating**:
 - `tyf` binds to whatever `ty` is installed, and `ty` is `0.0.x`. Where a feature is not present across the whole supported range, the LSP client records the relevant `initialize` capability and the daemon returns a structured error rather than an empty result — an empty result is indistinguishable from a legitimate "nothing found".
-- Today this applies to one feature: `callHierarchyProvider` (`ty >= 0.0.41`), which gates `calls`. See `docs/dev/TY_VERSIONS.md` and `docs/dev/call-hierarchy-spike.md`.
+- Today this applies to three features, each gated on its own capability: `callHierarchyProvider` (`ty >= 0.0.41`), which gates `calls`; `typeHierarchyProvider` (`ty >= 0.0.20`), which gates the `type_hierarchy` daemon RPC; and `implementationProvider` (`ty >= 0.0.64`), which gates the `implementation` daemon RPC. No command uses the last two yet. See `docs/dev/TY_VERSIONS.md` and `docs/dev/call-hierarchy-spike.md`.
+- The gate is the advertised capability, never a version comparison. The minimum versions only appear in error messages.
 
 **Concurrency rule — daemon handles all parallelism**:
 - All multi-query operations (batch references, multi-symbol show, etc.) must be batched into a single RPC call and processed by the daemon, **not** parallelized on the CLI client side.

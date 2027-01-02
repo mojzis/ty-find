@@ -9,11 +9,18 @@ use tokio::sync::oneshot;
 
 use crate::lsp::protocol::{
     CallDirection, CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall,
-    CallHierarchyPrepareParams, DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, Hover,
-    HoverParams, LSPRequest, LSPResponse, Location, Position, ReferenceContext, ReferenceParams,
-    SymbolInformation, TextDocumentIdentifier, TextDocumentPositionParams, WorkspaceSymbolParams,
+    DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, Hover, HoverParams, LSPRequest,
+    LSPResponse, Location, Position, ReferenceContext, ReferenceParams, SymbolInformation,
+    TextDocumentIdentifier, TextDocumentPositionParams, TypeDirection, TypeHierarchyItem,
+    WorkspaceSymbolParams,
 };
 use crate::lsp::server::TyLspServer;
+
+/// Keys under `capabilities` in the `initialize` result for the features tyf
+/// gates on. All three are newer than tyf's ty version floor.
+const CALL_HIERARCHY_PROVIDER: &str = "callHierarchyProvider";
+const TYPE_HIERARCHY_PROVIDER: &str = "typeHierarchyProvider";
+const IMPLEMENTATION_PROVIDER: &str = "implementationProvider";
 
 pub struct TyLspClient {
     /// Kept alive so the child process is killed when the client is dropped.
@@ -31,6 +38,10 @@ pub struct TyLspClient {
     /// hierarchy in 0.0.41, well above tyf's 0.0.15 version floor, so this is
     /// the first capability tyf has to gate on rather than assume.
     supports_call_hierarchy: AtomicBool,
+    /// Whether the server advertised `typeHierarchyProvider` at `initialize`.
+    supports_type_hierarchy: AtomicBool,
+    /// Whether the server advertised `implementationProvider` at `initialize`.
+    supports_implementation: AtomicBool,
 }
 
 /// Build a `file://` URI from a file path, canonicalizing it first.
@@ -49,6 +60,33 @@ fn parse_response_array<T: DeserializeOwned>(response: LSPResponse) -> Result<Ve
         }
         _ => Ok(vec![]),
     }
+}
+
+/// Parse a response that is a single `Location`, an array of them, or null.
+///
+/// `what` names the request in the error message.
+fn parse_locations(response: LSPResponse, what: &str) -> Result<Vec<Location>> {
+    match response.result {
+        Some(Value::Array(arr)) => serde_json::from_value(Value::Array(arr))
+            .with_context(|| format!("Failed to parse {what} locations")),
+        Some(value @ Value::Object(_)) => {
+            let loc: Location = serde_json::from_value(value)
+                .with_context(|| format!("Failed to parse {what} location"))?;
+            Ok(vec![loc])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+/// Whether an `initialize` result advertises `provider`.
+///
+/// LSP lets a provider be a boolean or an options object, so absent, `null`
+/// and `false` mean unsupported and anything else means supported.
+fn advertises(initialize_result: Option<&Value>, provider: &str) -> bool {
+    initialize_result
+        .and_then(|result| result.get("capabilities"))
+        .and_then(|capabilities| capabilities.get(provider))
+        .is_some_and(|value| !value.is_null() && value != false)
 }
 
 /// Build the `InitializeParams` JSON for the ty LSP server.
@@ -80,6 +118,13 @@ fn build_init_params(workspace_root: &str) -> serde_json::Value {
                 },
                 "callHierarchy": {
                     "dynamicRegistration": false
+                },
+                "typeHierarchy": {
+                    "dynamicRegistration": false
+                },
+                "implementation": {
+                    "dynamicRegistration": false,
+                    "linkSupport": false
                 }
             },
             "workspace": {
@@ -113,6 +158,8 @@ impl TyLspClient {
             pending_requests: Arc::new(Mutex::new(HashMap::new())),
             opened_documents: Mutex::new(HashSet::new()),
             supports_call_hierarchy: AtomicBool::new(false),
+            supports_type_hierarchy: AtomicBool::new(false),
+            supports_implementation: AtomicBool::new(false),
         };
 
         // Must start reading responses before sending initialize,
@@ -137,14 +184,17 @@ impl TyLspClient {
         // 0.0.15 floor in ci/ty-versions.json. This gate is what lets `tyf
         // calls` fail with a clear message instead of an empty tree on an older
         // ty; feed it into the version-floor decision.
-        let supported = response
-            .result
-            .as_ref()
-            .and_then(|r| r.get("capabilities"))
-            .and_then(|c| c.get("callHierarchyProvider"))
-            .is_some_and(|v| !v.is_null() && v != false);
-        self.supports_call_hierarchy.store(supported, Ordering::SeqCst);
-        tracing::debug!("server advertises callHierarchyProvider: {supported}");
+        // Type hierarchy (0.0.20) and implementation (0.0.64) are gated the same
+        // way; see docs/dev/TY_VERSIONS.md.
+        for (provider, flag) in [
+            (CALL_HIERARCHY_PROVIDER, &self.supports_call_hierarchy),
+            (TYPE_HIERARCHY_PROVIDER, &self.supports_type_hierarchy),
+            (IMPLEMENTATION_PROVIDER, &self.supports_implementation),
+        ] {
+            let supported = advertises(response.result.as_ref(), provider);
+            flag.store(supported, Ordering::SeqCst);
+            tracing::debug!("server advertises {provider}: {supported}");
+        }
 
         self.send_notification("initialized", serde_json::json!({})).await?;
 
@@ -215,17 +265,7 @@ impl TyLspClient {
         let response =
             self.send_request("textDocument/definition", serde_json::to_value(params)?).await?;
 
-        // Definition can return a single Location or an array of Locations
-        match response.result {
-            Some(Value::Array(arr)) => serde_json::from_value(Value::Array(arr))
-                .context("Failed to parse definition locations"),
-            Some(value @ Value::Object(_)) => {
-                let loc: Location =
-                    serde_json::from_value(value).context("Failed to parse definition location")?;
-                Ok(vec![loc])
-            }
-            _ => Ok(vec![]),
-        }
+        parse_locations(response, "definition")
     }
 
     pub async fn find_references(
@@ -314,6 +354,31 @@ impl TyLspClient {
         self.supports_call_hierarchy.load(Ordering::SeqCst)
     }
 
+    /// Whether the server advertised type hierarchy support at `initialize`.
+    pub fn supports_type_hierarchy(&self) -> bool {
+        self.supports_type_hierarchy.load(Ordering::SeqCst)
+    }
+
+    /// Whether the server advertised implementation lookup at `initialize`.
+    pub fn supports_implementation(&self) -> bool {
+        self.supports_implementation.load(Ordering::SeqCst)
+    }
+
+    /// Send a request whose only parameters are a document and a position.
+    async fn send_position_request(
+        &self,
+        method: &str,
+        file_path: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<LSPResponse> {
+        let params = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: file_uri(file_path).await? },
+            position: Position { line, character },
+        };
+        self.send_request(method, serde_json::to_value(params)?).await
+    }
+
     /// Resolve the call hierarchy item(s) at a position.
     ///
     /// The position must be on the symbol's **name token** — `ty` returns
@@ -330,18 +395,8 @@ impl TyLspClient {
         line: u32,
         character: u32,
     ) -> Result<Vec<CallHierarchyItem>> {
-        let uri = file_uri(file_path).await?;
-
-        let params = CallHierarchyPrepareParams {
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri },
-                position: Position { line, character },
-            },
-            work_done_token: None,
-        };
-
         let response = self
-            .send_request("textDocument/prepareCallHierarchy", serde_json::to_value(params)?)
+            .send_position_request("textDocument/prepareCallHierarchy", file_path, line, character)
             .await?;
 
         parse_response_array(response)
@@ -374,6 +429,53 @@ impl TyLspClient {
                 Ok(calls.into_iter().map(|c| (c.from, c.from_ranges)).collect())
             }
         }
+    }
+
+    /// Resolve the type hierarchy item(s) at a position.
+    ///
+    /// An empty vector means either "not a class here" or "server still
+    /// warming up", so callers retry via the daemon's `with_warmup`.
+    pub async fn prepare_type_hierarchy(
+        &self,
+        file_path: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Vec<TypeHierarchyItem>> {
+        let response = self
+            .send_position_request("textDocument/prepareTypeHierarchy", file_path, line, character)
+            .await?;
+
+        parse_response_array(response)
+    }
+
+    /// Fetch the classes one hop from `item`, in the given direction.
+    ///
+    /// The item is sent back as the server produced it, including any fields
+    /// tyf does not model.
+    pub async fn type_hierarchy_related(
+        &self,
+        item: &TypeHierarchyItem,
+        direction: TypeDirection,
+    ) -> Result<Vec<TypeHierarchyItem>> {
+        let params = serde_json::json!({ "item": serde_json::to_value(item)? });
+        let response = self.send_request(direction.lsp_method(), params).await?;
+
+        parse_response_array(response)
+    }
+
+    /// Find the implementations of the symbol at a position. For a method that
+    /// is the method itself plus its overrides.
+    pub async fn goto_implementation(
+        &self,
+        file_path: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Vec<Location>> {
+        let response = self
+            .send_position_request("textDocument/implementation", file_path, line, character)
+            .await?;
+
+        parse_locations(response, "implementation")
     }
 
     async fn send_request(&self, method: &str, params: Value) -> Result<LSPResponse> {
@@ -550,6 +652,82 @@ mod tests {
         let obj = config.as_object().expect("configuration should be an object");
         assert_eq!(obj.len(), 1, "only src should be overridden");
         assert!(obj.contains_key("src"));
+    }
+
+    #[test]
+    fn initialize_params_declare_type_hierarchy_and_implementation() {
+        let params = build_init_params("/tmp/test");
+        let text_document = &params["capabilities"]["textDocument"];
+        assert_eq!(text_document["typeHierarchy"], json!({ "dynamicRegistration": false }));
+        // `linkSupport: false` keeps replies as plain `Location[]`.
+        assert_eq!(
+            text_document["implementation"],
+            json!({ "dynamicRegistration": false, "linkSupport": false })
+        );
+    }
+
+    const PROVIDERS: [&str; 3] =
+        [CALL_HIERARCHY_PROVIDER, TYPE_HIERARCHY_PROVIDER, IMPLEMENTATION_PROVIDER];
+
+    #[test]
+    fn provider_values_that_mean_unsupported() {
+        for provider in PROVIDERS {
+            for capabilities in [json!({}), json!({ provider: null }), json!({ provider: false })] {
+                let result = json!({ "capabilities": capabilities });
+                assert!(!advertises(Some(&result), provider), "{provider} in {result}");
+            }
+        }
+    }
+
+    #[test]
+    fn provider_values_that_mean_supported() {
+        for provider in PROVIDERS {
+            for value in [json!(true), json!({}), json!({ "workDoneProgress": true })] {
+                let result = json!({ "capabilities": { provider: value } });
+                assert!(advertises(Some(&result), provider), "{provider} in {result}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_advertised_without_capabilities() {
+        for provider in PROVIDERS {
+            assert!(!advertises(None, provider));
+            assert!(!advertises(Some(&json!({})), provider));
+        }
+    }
+
+    /// Each provider is read on its own: ty 0.0.20 to 0.0.40 has type
+    /// hierarchy and neither of the others.
+    #[test]
+    fn providers_are_independent() {
+        for advertised in PROVIDERS {
+            let result = json!({ "capabilities": { advertised: true } });
+            for provider in PROVIDERS {
+                assert_eq!(advertises(Some(&result), provider), provider == advertised);
+            }
+        }
+    }
+
+    #[test]
+    fn locations_parse_from_array_single_object_and_null() {
+        let location = |line: u32| {
+            json!({
+                "uri": "file:///test.py",
+                "range": {
+                    "start": { "line": line, "character": 8 },
+                    "end": { "line": line, "character": 12 }
+                }
+            })
+        };
+        let lines = |result: Option<Value>| -> Vec<u32> {
+            let response = LSPResponse { jsonrpc: "2.0".into(), id: json!(1), result, error: None };
+            let locations = parse_locations(response, "implementation").unwrap();
+            locations.iter().map(|l| l.range.start.line).collect()
+        };
+        assert_eq!(lines(Some(json!([location(10), location(32)]))), [10, 32]);
+        assert_eq!(lines(Some(location(49))), [49]);
+        assert_eq!(lines(Some(Value::Null)), [0; 0]);
     }
 
     #[test]

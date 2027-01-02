@@ -24,9 +24,10 @@ use super::protocol::{
     BatchReferencesParams, BatchReferencesQuery, BatchReferencesResult, CallDirection,
     CallHierarchyParams, CallHierarchyResult, DaemonRequest, DaemonResponse, DefinitionParams,
     DefinitionResult, DocumentSymbolsParams, DocumentSymbolsResult, HoverParams, HoverResult,
-    InspectParams, InspectResult, MembersParams, MembersResult, Method, PingParams, PingResult,
-    PositionQuery, ReferencesParams, ReferencesResult, ShutdownParams, ShutdownResult,
-    UnsupportedByTy, WorkspaceSymbolsParams, WorkspaceSymbolsResult,
+    ImplementationParams, ImplementationResult, InspectParams, InspectResult, MembersParams,
+    MembersResult, Method, PingParams, PingResult, PositionQuery, ReferencesParams,
+    ReferencesResult, ShutdownParams, ShutdownResult, TypeDirection, TypeHierarchyParams,
+    TypeHierarchyResult, UnsupportedByTy, WorkspaceSymbolsParams, WorkspaceSymbolsResult,
 };
 
 /// Default timeout for daemon operations (30 seconds).
@@ -439,6 +440,29 @@ impl DaemonClient {
     ) -> Result<CallHierarchyResult> {
         let params = CallHierarchyParams { workspace, queries, direction, depth, include_external };
         self.execute(Method::CallHierarchy, params).await
+    }
+
+    /// Execute a type-hierarchy request: direct supertypes or subtypes of the
+    /// class at each position.
+    pub async fn execute_type_hierarchy(
+        &mut self,
+        workspace: PathBuf,
+        queries: Vec<PositionQuery>,
+        direction: TypeDirection,
+    ) -> Result<TypeHierarchyResult> {
+        let params = TypeHierarchyParams { workspace, queries, direction };
+        self.execute(Method::TypeHierarchy, params).await
+    }
+
+    /// Execute an implementation request: the implementations of the symbol at
+    /// each position.
+    pub async fn execute_implementation(
+        &mut self,
+        workspace: PathBuf,
+        queries: Vec<PositionQuery>,
+    ) -> Result<ImplementationResult> {
+        let params = ImplementationParams { workspace, queries };
+        self.execute(Method::Implementation, params).await
     }
 
     /// Send a ping request to check daemon health.
@@ -1021,6 +1045,168 @@ mod tests {
         );
 
         handle.await.expect("server task");
+    }
+
+    /// Send one type hierarchy request to a daemon that answers `reply`.
+    async fn type_hierarchy_against(reply: serde_json::Value) -> Result<TypeHierarchyResult> {
+        let (handle, data) = spawn_daemon_returning(reply).await;
+        let mut client = DaemonClient::connect_with_pidfile(&data, DEFAULT_TIMEOUT).await?;
+        let result = client
+            .execute_type_hierarchy(
+                PathBuf::from("/workspace"),
+                vec![sample_call_query()],
+                TypeDirection::Subtypes,
+            )
+            .await;
+        handle.await.expect("server task");
+        result
+    }
+
+    /// Send one implementation request to a daemon that answers `reply`.
+    async fn implementation_against(reply: serde_json::Value) -> Result<ImplementationResult> {
+        let (handle, data) = spawn_daemon_returning(reply).await;
+        let mut client = DaemonClient::connect_with_pidfile(&data, DEFAULT_TIMEOUT).await?;
+        let result = client
+            .execute_implementation(PathBuf::from("/workspace"), vec![sample_call_query()])
+            .await;
+        handle.await.expect("server task");
+        result
+    }
+
+    fn unsupported_reply(feature: &str, ty_version: &str) -> serde_json::Value {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {
+                "code": -32005,
+                "message": "Feature not supported by the installed ty",
+                "data": { "feature": feature, "ty_version": ty_version }
+            }
+        })
+    }
+
+    fn assert_unsupported(err: &anyhow::Error, feature: &str, installed: &str, minimum: &str) {
+        let unsupported = err.downcast_ref::<UnsupportedByTy>().expect("a typed error");
+        assert_eq!(unsupported.feature, feature);
+        assert_eq!(unsupported.ty_version, installed);
+        assert_eq!(unsupported.min_version, minimum);
+
+        let report = crate::cli::classify_error(err);
+        assert_eq!(report.exit_code, 3);
+        assert_eq!(
+            report.message,
+            format!(
+                "tyf: {feature} requires a newer ty \u{2014} the installed ty is {installed}.\n\
+                 It first appears in ty {minimum}; upgrade with: uv add --dev --upgrade ty"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn type_hierarchy_unsupported_names_versions_and_exits_three() {
+        let err = type_hierarchy_against(unsupported_reply("type_hierarchy", "0.0.18"))
+            .await
+            .expect_err("missing capability must be an error");
+        assert_unsupported(&err, "type hierarchy", "0.0.18", "0.0.20");
+    }
+
+    #[tokio::test]
+    async fn implementation_unsupported_names_versions_and_exits_three() {
+        let err = implementation_against(unsupported_reply("implementation", "0.0.63"))
+            .await
+            .expect_err("missing capability must be an error");
+        assert_unsupported(&err, "implementation lookup", "0.0.63", "0.0.64");
+    }
+
+    #[tokio::test]
+    async fn type_hierarchy_and_implementation_other_errors_stay_generic() {
+        let reply = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": { "code": -32603, "message": "boom" }
+        });
+        let errors = [
+            type_hierarchy_against(reply.clone()).await.expect_err("must propagate"),
+            implementation_against(reply).await.expect_err("must propagate"),
+        ];
+        for err in errors {
+            assert!(err.downcast_ref::<UnsupportedByTy>().is_none());
+            assert_eq!(err.to_string(), "Daemon error: boom");
+        }
+    }
+
+    #[tokio::test]
+    async fn type_hierarchy_success_deserializes() {
+        let item = |name: &str, line: u32| {
+            serde_json::json!({
+                "name": name, "kind": 5, "detail": "protocols", "uri": "file:///w/protocols.py",
+                "range": {
+                    "start": { "line": line, "character": 6 },
+                    "end": { "line": line, "character": 20 }
+                },
+                "selectionRange": {
+                    "start": { "line": line, "character": 6 },
+                    "end": { "line": line, "character": 12 }
+                }
+            })
+        };
+        let result = type_hierarchy_against(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "direction": "subtypes",
+                "entries": [
+                    {
+                        "label": "Widget",
+                        "roots": [{
+                            "item": item("Widget", 86),
+                            "related": [item("Button", 113), item("TextInput", 131)]
+                        }]
+                    },
+                    { "label": "calculate_total_area", "roots": [] }
+                ]
+            }
+        }))
+        .await
+        .expect("lookup should succeed");
+
+        assert_eq!(result.direction, TypeDirection::Subtypes);
+        assert_eq!(result.entries.len(), 2);
+        assert_eq!(result.entries[0].label, "Widget");
+        let root = &result.entries[0].roots[0];
+        assert_eq!(root.item.name, "Widget");
+        let related: Vec<_> =
+            root.related.iter().map(|i| (i.name.as_str(), i.selection_range.start.line)).collect();
+        assert_eq!(related, [("Button", 113), ("TextInput", 131)]);
+        assert!(result.entries[1].roots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn implementation_success_deserializes() {
+        let location = |line: u32| {
+            serde_json::json!({
+                "uri": "file:///w/protocols.py",
+                "range": {
+                    "start": { "line": line, "character": 8 },
+                    "end": { "line": line, "character": 12 }
+                }
+            })
+        };
+        let result = implementation_against(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "entries": [{ "label": "Shape.area", "locations": [location(10), location(32)] }]
+            }
+        }))
+        .await
+        .expect("lookup should succeed");
+
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].label, "Shape.area");
+        let lines: Vec<_> =
+            result.entries[0].locations.iter().map(|l| l.range.start.line).collect();
+        assert_eq!(lines, [10, 32]);
     }
 
     /// Helper: spin up a TCP listener that responds to one ping with the given version.

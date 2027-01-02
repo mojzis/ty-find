@@ -14,6 +14,7 @@ use std::path::PathBuf;
 // Re-export LSP types that are used in responses
 pub use crate::lsp::protocol::{
     CallDirection, DocumentSymbol, Hover, Location, Range, SymbolInformation, SymbolKind,
+    TypeDirection, TypeHierarchyItem,
 };
 
 /// JSON-RPC 2.0 request from CLI to daemon.
@@ -334,6 +335,12 @@ pub enum Method {
     /// Walk the call hierarchy from one or more positions, recursively
     CallHierarchy,
 
+    /// Get the direct supertypes or subtypes of classes at one or more positions
+    TypeHierarchy,
+
+    /// Find implementations (overrides) for one or more positions
+    Implementation,
+
     /// Get diagnostics (type errors, warnings) for a file
     Diagnostics,
 
@@ -357,6 +364,8 @@ impl Method {
             Self::Inspect => "inspect",
             Self::Members => "members",
             Self::CallHierarchy => "call_hierarchy",
+            Self::TypeHierarchy => "type_hierarchy",
+            Self::Implementation => "implementation",
             Self::Diagnostics => "diagnostics",
             Self::Ping => "ping",
             Self::Shutdown => "shutdown",
@@ -745,6 +754,78 @@ pub struct CallHierarchyResult {
 
     /// One entry per requested symbol, in request order
     pub entries: Vec<CallHierarchyEntry>,
+}
+
+/// Parameters for a type-hierarchy request.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TypeHierarchyParams {
+    /// Workspace root directory
+    pub workspace: PathBuf,
+
+    /// Positions of the classes to look up
+    pub queries: Vec<PositionQuery>,
+
+    /// Which way to look
+    pub direction: TypeDirection,
+}
+
+/// One class and its direct supertypes or subtypes.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TypeHierarchyRoot {
+    /// The class at the queried position
+    pub item: TypeHierarchyItem,
+
+    /// Its direct neighbours in the requested direction, as `ty` orders them.
+    /// Empty is a normal answer: the class has none.
+    pub related: Vec<TypeHierarchyItem>,
+}
+
+/// The type-hierarchy answer for one query.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TypeHierarchyEntry {
+    /// The label of the query
+    pub label: String,
+
+    /// Usually exactly one. Empty when there is no class at the position.
+    pub roots: Vec<TypeHierarchyRoot>,
+}
+
+/// Result of a type-hierarchy request.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TypeHierarchyResult {
+    /// The direction that was looked up
+    pub direction: TypeDirection,
+
+    /// One entry per query, in request order
+    pub entries: Vec<TypeHierarchyEntry>,
+}
+
+/// Parameters for an implementation request.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ImplementationParams {
+    /// Workspace root directory
+    pub workspace: PathBuf,
+
+    /// Positions to look up
+    pub queries: Vec<PositionQuery>,
+}
+
+/// The implementation answer for one query.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ImplementationEntry {
+    /// The label of the query
+    pub label: String,
+
+    /// Locations as `ty` returned them. For a method this includes the queried
+    /// definition itself.
+    pub locations: Vec<Location>,
+}
+
+/// Result of an implementation request.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ImplementationResult {
+    /// One entry per query, in request order
+    pub entries: Vec<ImplementationEntry>,
 }
 
 /// Parameters for diagnostics request.
@@ -1286,6 +1367,17 @@ mod tests {
         assert_eq!(Method::Diagnostics.as_str(), "diagnostics");
         assert_eq!(Method::Ping.as_str(), "ping");
         assert_eq!(Method::Shutdown.as_str(), "shutdown");
+    }
+
+    #[test]
+    fn type_hierarchy_and_implementation_wire_names() {
+        for (method, name) in
+            [(Method::TypeHierarchy, "type_hierarchy"), (Method::Implementation, "implementation")]
+        {
+            assert_eq!(method.as_str(), name);
+            assert_eq!(serde_json::to_value(method).unwrap(), name);
+            assert_eq!(serde_json::from_value::<Method>(json!(name)).unwrap(), method);
+        }
     }
 
     #[test]

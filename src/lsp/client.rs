@@ -62,6 +62,17 @@ fn parse_response_array<T: DeserializeOwned>(response: LSPResponse) -> Result<Ve
     }
 }
 
+/// Turn an LSP error response into an `Err`.
+///
+/// The parsers here read a response without a result as empty. Queries where
+/// empty is a meaningful answer ("no subclasses") check for an error first.
+fn reject_lsp_error(response: LSPResponse, method: &str) -> Result<LSPResponse> {
+    if let Some(error) = &response.error {
+        anyhow::bail!("ty failed {method}: {} (code {})", error.message, error.code);
+    }
+    Ok(response)
+}
+
 /// Parse a response that is a single `Location`, an array of them, or null.
 ///
 /// `what` names the request in the error message.
@@ -441,11 +452,10 @@ impl TyLspClient {
         line: u32,
         character: u32,
     ) -> Result<Vec<TypeHierarchyItem>> {
-        let response = self
-            .send_position_request("textDocument/prepareTypeHierarchy", file_path, line, character)
-            .await?;
+        let method = "textDocument/prepareTypeHierarchy";
+        let response = self.send_position_request(method, file_path, line, character).await?;
 
-        parse_response_array(response)
+        parse_response_array(reject_lsp_error(response, method)?)
     }
 
     /// Fetch the classes one hop from `item`, in the given direction.
@@ -458,9 +468,10 @@ impl TyLspClient {
         direction: TypeDirection,
     ) -> Result<Vec<TypeHierarchyItem>> {
         let params = serde_json::json!({ "item": serde_json::to_value(item)? });
-        let response = self.send_request(direction.lsp_method(), params).await?;
+        let method = direction.lsp_method();
+        let response = self.send_request(method, params).await?;
 
-        parse_response_array(response)
+        parse_response_array(reject_lsp_error(response, method)?)
     }
 
     /// Find the implementations of the symbol at a position. For a method that
@@ -471,11 +482,10 @@ impl TyLspClient {
         line: u32,
         character: u32,
     ) -> Result<Vec<Location>> {
-        let response = self
-            .send_position_request("textDocument/implementation", file_path, line, character)
-            .await?;
+        let method = "textDocument/implementation";
+        let response = self.send_position_request(method, file_path, line, character).await?;
 
-        parse_locations(response, "implementation")
+        parse_locations(reject_lsp_error(response, method)?, "implementation")
     }
 
     async fn send_request(&self, method: &str, params: Value) -> Result<LSPResponse> {
@@ -634,7 +644,7 @@ impl TyLspClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsp::protocol::LSPResponse;
+    use crate::lsp::protocol::{LSPError, LSPResponse};
     use serde_json::{json, Value};
 
     #[test]
@@ -707,6 +717,20 @@ mod tests {
                 assert_eq!(advertises(Some(&result), provider), provider == advertised);
             }
         }
+    }
+
+    /// An LSP error must not read as "nothing found".
+    #[test]
+    fn lsp_error_is_reported_and_success_passes_through() {
+        let response =
+            |result, error| LSPResponse { jsonrpc: "2.0".into(), id: json!(1), result, error };
+        let error = LSPError { code: -32603, message: "boom".into() };
+        let failed = reject_lsp_error(response(None, Some(error)), "typeHierarchy/subtypes");
+        let Err(err) = failed else { panic!("an LSP error must be an error") };
+        assert_eq!(err.to_string(), "ty failed typeHierarchy/subtypes: boom (code -32603)");
+
+        let passed = reject_lsp_error(response(Some(json!([])), None), "typeHierarchy/subtypes");
+        assert_eq!(passed.unwrap().result, Some(json!([])));
     }
 
     #[test]

@@ -832,7 +832,7 @@ mod tests {
         (handle, data)
     }
 
-    fn sample_call_query() -> PositionQuery {
+    fn sample_position_query() -> PositionQuery {
         PositionQuery {
             label: "process_order".to_string(),
             file: PathBuf::from("orders.py"),
@@ -865,7 +865,7 @@ mod tests {
         let err = client
             .execute_call_hierarchy(
                 PathBuf::from("/workspace"),
-                vec![sample_call_query()],
+                vec![sample_position_query()],
                 CallDirection::Outgoing,
                 2,
                 false,
@@ -909,7 +909,7 @@ mod tests {
         let err = client
             .execute_call_hierarchy(
                 PathBuf::from("/workspace"),
-                vec![sample_call_query()],
+                vec![sample_position_query()],
                 CallDirection::Outgoing,
                 2,
                 false,
@@ -962,7 +962,7 @@ mod tests {
         let err = client
             .execute_call_hierarchy(
                 PathBuf::from("/workspace"),
-                vec![sample_call_query()],
+                vec![sample_position_query()],
                 CallDirection::Outgoing,
                 2,
                 false,
@@ -1017,7 +1017,7 @@ mod tests {
         let result = client
             .execute_call_hierarchy(
                 PathBuf::from("/workspace"),
-                vec![sample_call_query()],
+                vec![sample_position_query()],
                 CallDirection::Outgoing,
                 2,
                 false,
@@ -1054,7 +1054,7 @@ mod tests {
         let result = client
             .execute_type_hierarchy(
                 PathBuf::from("/workspace"),
-                vec![sample_call_query()],
+                vec![sample_position_query()],
                 TypeDirection::Subtypes,
             )
             .await;
@@ -1067,7 +1067,7 @@ mod tests {
         let (handle, data) = spawn_daemon_returning(reply).await;
         let mut client = DaemonClient::connect_with_pidfile(&data, DEFAULT_TIMEOUT).await?;
         let result = client
-            .execute_implementation(PathBuf::from("/workspace"), vec![sample_call_query()])
+            .execute_implementation(PathBuf::from("/workspace"), vec![sample_position_query()])
             .await;
         handle.await.expect("server task");
         result

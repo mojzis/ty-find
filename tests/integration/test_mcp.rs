@@ -210,6 +210,20 @@ fn test_valid_query_matching_nothing_is_not_an_error() {
     assert!(!tool_text(&result).is_empty(), "the miss should still be reported in text");
 }
 
+/// MCP uses the human format, so the miss sentence stays in the tool text.
+#[test]
+fn test_find_miss_text_is_the_human_sentence() {
+    common::require_ty();
+    let mut session = McpSession::start(&workspace_root());
+
+    let result =
+        session.call_tool("find", &json!({ "symbols": ["definitely_not_a_real_symbol_xyz"] }));
+    assert_eq!(
+        tool_text(&result).trim_end(),
+        "No results found for: 'definitely_not_a_real_symbol_xyz'"
+    );
+}
+
 #[test]
 fn test_refs_position_mode() {
     common::require_ty();

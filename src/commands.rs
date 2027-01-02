@@ -8,8 +8,8 @@ use std::time::Duration;
 #[cfg(unix)]
 use crate::cli::args::DaemonCommands;
 use crate::cli::output::{
-    find_enclosing_symbol, EnrichedReference, EnrichedReferencesResult, OutputFormatter, ShowEntry,
-    SourceCache,
+    find_enclosing_symbol, no_definition_message, EnrichedReference, EnrichedReferencesResult,
+    OutputFormatter, ShowEntry, SourceCache,
 };
 #[cfg(unix)]
 use crate::daemon::client::{ensure_daemon_running, spawn_daemon, DaemonClient, CLIENT_VERSION};
@@ -273,7 +273,8 @@ pub struct CommandOutput {
     /// trailing newline the CLI's `println!` used to add.
     pub stdout: String,
     /// Diagnostics that accompany a partial result (e.g. "'X' is a function,
-    /// not a class"). Written to stderr verbatim.
+    /// not a class"), and "nothing matched" messages when stdout carries a
+    /// structured format. Written to stderr verbatim.
     pub stderr: String,
 }
 
@@ -284,7 +285,13 @@ impl CommandOutput {
     }
 
     /// A result-only output ending in a newline, matching what `println!` wrote.
+    ///
+    /// Empty text stays empty: `--format paths` renders "no paths" that way,
+    /// and a blank line would read as an empty path.
     pub fn line(text: &str) -> Self {
+        if text.is_empty() {
+            return Self::default();
+        }
         Self::from_stdout(format!("{text}\n"))
     }
 
@@ -890,7 +897,7 @@ pub async fn handle_find_command(
             ensure_daemon_running().await?;
             let mut client = connect_daemon(timeout, debug_log.as_ref()).await?;
 
-            let mut rendered = String::new();
+            let mut output = CommandOutput::default();
             for symbol in symbols {
                 // Dotted query: resolve the container exactly, then match the
                 // member by prefix (fuzzy). Bare query: ty's fuzzy workspace search.
@@ -917,11 +924,12 @@ pub async fn handle_find_command(
                             "0 symbols found matching '{symbol}' (fuzzy)"
                         ));
                     }
-                    let _ = writeln!(
-                        rendered,
-                        "{}",
-                        formatter.styler().error(&format!("No results found matching '{symbol}'"))
-                    );
+                    let message = format!("No results found matching '{symbol}'");
+                    if formatter.is_structured() {
+                        let _ = writeln!(output.stderr, "{message}");
+                    } else {
+                        let _ = writeln!(output.stdout, "{}", formatter.styler().error(&message));
+                    }
                 } else {
                     if let Some(ref log) = debug_log {
                         log.log_result_summary(&format!(
@@ -932,10 +940,11 @@ pub async fn handle_find_command(
                     if symbols.len() > 1 {
                         let heading =
                             format!("=== {symbol} ({} match(es)) ===", result.symbols.len());
-                        let _ = writeln!(rendered, "{}\n", formatter.styler().symbol(&heading));
+                        let _ =
+                            writeln!(output.stdout, "{}\n", formatter.styler().symbol(&heading));
                     }
                     let _ = writeln!(
-                        rendered,
+                        output.stdout,
                         "{}",
                         formatter.format_workspace_symbols(&result.symbols)
                     );
@@ -949,7 +958,12 @@ pub async fn handle_find_command(
                     log.log_lsp_snippet(workspace_root, sym, 0, 0, "workspace/symbol");
                 }
             }
-            return Ok(CommandOutput::from_stdout(rendered));
+            // Every symbol missed: one empty document, however many were asked for.
+            if formatter.is_structured() && output.stdout.is_empty() {
+                output.stdout =
+                    CommandOutput::line(&formatter.format_workspace_symbols(&[])).stdout;
+            }
+            return Ok(output);
         }
     }
 
@@ -1024,7 +1038,15 @@ pub async fn handle_find_command(
     let cache =
         SourceCache::from_uris(results.iter().flat_map(|(_, locs)| locs).map(|l| l.uri.as_str()))
             .await;
-    Ok(CommandOutput::line(&formatter.format_find_results(&results, &cache)))
+    let mut output = CommandOutput::line(&formatter.format_find_results(&results, &cache));
+    // With several symbols the structured formats group by symbol, so only a
+    // single miss needs the message.
+    if let [(symbol, locations)] = results.as_slice() {
+        if locations.is_empty() && formatter.is_structured() {
+            let _ = writeln!(output.stderr, "{}", no_definition_message(symbol));
+        }
+    }
+    Ok(output)
 }
 
 /// Find a symbol's location(s) using workspace symbols search.
@@ -1383,9 +1405,13 @@ pub async fn handle_document_symbols_command(
     }
 
     if result.symbols.is_empty() {
-        return Ok(CommandOutput::line(
-            &formatter.styler().error(&format!("No symbols found in {}", file.display())),
-        ));
+        let message = format!("No symbols found in {}", file.display());
+        if formatter.is_structured() {
+            let mut output = CommandOutput::line(&formatter.format_document_symbols(&[]));
+            let _ = writeln!(output.stderr, "{message}");
+            return Ok(output);
+        }
+        return Ok(CommandOutput::line(&formatter.styler().error(&message)));
     }
 
     let mut rendered = String::new();
@@ -1567,7 +1593,11 @@ pub async fn handle_members_command(
     }
 
     let mut stdout = String::new();
-    if !valid_results.is_empty() {
+    if valid_results.is_empty() {
+        if formatter.is_structured() {
+            stdout = CommandOutput::line(&formatter.format_members_results(&[])).stdout;
+        }
+    } else {
         if !diagnostics.is_empty() {
             // Separate error messages from valid output
             diagnostics.push('\n');
@@ -1779,6 +1809,15 @@ mod tests {
     fn command_output_line_appends_exactly_one_newline() {
         let output = CommandOutput::line("rendered");
         assert_eq!(output.stdout, "rendered\n");
+        assert!(output.stderr.is_empty());
+    }
+
+    /// `--format paths` renders "no paths" as empty text, which must not turn
+    /// into a blank line.
+    #[test]
+    fn command_output_line_of_empty_text_is_empty() {
+        let output = CommandOutput::line("");
+        assert_eq!(output.stdout, "");
         assert!(output.stderr.is_empty());
     }
 

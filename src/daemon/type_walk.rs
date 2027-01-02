@@ -145,7 +145,7 @@ fn is_external(uri: &str, workspace_uri_prefix: &str) -> bool {
 }
 
 /// Replace each `%XX` with the byte it stands for. Anything else stays as it is.
-fn percent_decode(text: &str) -> String {
+pub(super) fn percent_decode(text: &str) -> String {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let Some((&first, tail)) = rest.split_first() {

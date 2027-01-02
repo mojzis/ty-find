@@ -61,14 +61,20 @@ fn located(file: &str, name: &str) -> String {
 /// A temporary project with these files, all written before the first query.
 fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("create a temporary project");
-    std::fs::write(dir.path().join("pyproject.toml"), "[project]\nname = \"scratch\"\n")
+    write_project(dir.path(), files);
+    dir
+}
+
+/// Write these files and a `pyproject.toml` into `root`, creating directories.
+fn write_project(root: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(root).expect("create the project directory");
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"scratch\"\n")
         .expect("write pyproject.toml");
     for (name, content) in files {
-        let path = dir.path().join(name);
+        let path = root.join(name);
         std::fs::create_dir_all(path.parent().expect("has a parent")).expect("create directory");
         std::fs::write(path, content).expect("write file");
     }
-    dir
 }
 
 /// The tree documented for the `Vehicle` fixture.
@@ -281,6 +287,52 @@ async fn test_subs_file_and_dotted_names() {
         stdout_in(dir.path(), &["subs", "Inner"]),
         format!("{nested}\nInner (b.py:5:7)\n  (no subclasses)\n")
     );
+}
+
+/// ty looks at another file when the path has an escape in it. That must be an
+/// error, not a tree without the subclasses.
+#[tokio::test]
+async fn test_subs_file_with_an_escape_in_the_path() {
+    common::require_ty();
+    if !common::has_type_hierarchy() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("create a temporary directory");
+    let root = dir.path().canonicalize().expect("canonicalize").join("per%20cent");
+    write_project(&root, &[("a.py", "class Base: ...\nclass Mid(Base): ...\n")]);
+
+    for format in ["human", "json"] {
+        let (stdout, stderr, code) =
+            run_in(&root, &["--format", format, "subs", "Base", "--file", "a.py"]);
+        assert_eq!((stdout.as_str(), code), ("", 1), "{stderr}");
+        let file = root.join("a.py");
+        assert!(stderr.contains(file.to_str().expect("UTF-8 path")), "{stderr}");
+        assert!(stderr.contains("https://github.com/mojzis/ty-find/issues/190"), "{stderr}");
+    }
+}
+
+/// Counterpart of the test above: ty escapes a space itself. A symlinked
+/// `--file` is the file it points to.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_subs_file_with_a_space_or_a_symlink_in_the_path() {
+    common::require_ty();
+    if !common::has_type_hierarchy() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("create a temporary directory");
+    let root = dir.path().canonicalize().expect("canonicalize").join("sp ace");
+    write_project(&root, &[("a.py", "class Base: ...\nclass Mid(Base): ...\n")]);
+    std::os::unix::fs::symlink("a.py", root.join("link.py")).expect("create a symlink");
+
+    for file in ["a.py", "link.py"] {
+        let tree = stdout_in(&root, &["subs", "Base", "--file", file]);
+        let lines: Vec<&str> = tree.lines().collect();
+        assert_eq!(lines.len(), 2, "{tree}");
+        // The paths are still printed as ty escapes them (#190).
+        assert!(lines[0].starts_with("Base (") && lines[0].ends_with("a.py:1:7)"), "{tree}");
+        assert!(lines[1].starts_with("  Mid (") && lines[1].ends_with("a.py:2:7)"), "{tree}");
+    }
 }
 
 #[tokio::test]

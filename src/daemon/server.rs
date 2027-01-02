@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -34,7 +34,7 @@ use crate::daemon::protocol::{
     WorkspaceSymbolsParams, WorkspaceSymbolsResult, CALL_HIERARCHY_FEATURE, IMPLEMENTATION_FEATURE,
     MAX_CALL_DEPTH, TYPE_HIERARCHY_FEATURE,
 };
-use crate::daemon::type_walk::{is_protocol_class, TypeWalker};
+use crate::daemon::type_walk::{is_protocol_class, percent_decode, TypeWalker};
 use crate::lsp::client::TyLspClient;
 use crate::lsp::protocol::{
     CallDirection, CallHierarchyItem, DocumentSymbol, Hover, Location, SymbolKind,
@@ -792,6 +792,19 @@ impl DaemonServer {
 
             items.retain(|item| is_class_at(item, &query));
 
+            let path = tokio::fs::canonicalize(&file_str)
+                .await
+                .with_context(|| format!("Failed to resolve path: {file_str}"))?;
+            if items.iter().any(|item| !is_in_file(&item.uri, &path)) {
+                anyhow::bail!(
+                    "ty reported the class '{}' from {} in a different file. Paths containing \
+                     '%', '#' or '?' are not supported yet: \
+                     https://github.com/mojzis/ty-find/issues/190",
+                    query.label,
+                    path.display()
+                );
+            }
+
             let source = tokio::fs::read_to_string(&file_str)
                 .await
                 .with_context(|| format!("Failed to read file: {file_str}"))?;
@@ -1187,6 +1200,15 @@ fn is_class_at(item: &TypeHierarchyItem, query: &PositionQuery) -> bool {
     (start.line, start.character) == (query.line, query.column)
 }
 
+/// Whether `uri`, as ty returned it, is the file at `path` (canonicalized).
+///
+/// tyf does not escape the URIs it sends, so ty reads `%XX`, `#` and `?` in a
+/// path as URI syntax and looks at another file, where it finds none of the
+/// project's other classes: <https://github.com/mojzis/ty-find/issues/190>.
+fn is_in_file(uri: &str, path: &Path) -> bool {
+    Path::new(&percent_decode(uri.strip_prefix("file://").unwrap_or(uri))) == path
+}
+
 /// Identity of a definition: `(uri, selectionRange.start)`.
 ///
 /// `selectionRange` (the name token) rather than `range`, because `range`
@@ -1489,6 +1511,26 @@ mod tests {
         assert!(is_class_at(&item(3, 6), &query));
         assert!(!is_class_at(&item(3, 7), &query));
         assert!(!is_class_at(&item(1004, 6), &query));
+    }
+
+    #[test]
+    fn uris_match_the_file_they_were_made_from() {
+        // What ty 1.0.0 returns for a file in a directory with that name.
+        for (path, uri) in [
+            ("/w/plain/a.py", "file:///w/plain/a.py"),
+            ("/w/sp ace/a.py", "file:///w/sp%20ace/a.py"),
+            ("/w/uni\u{f1}/a.py", "file:///w/uni%C3%B1/a.py"),
+        ] {
+            assert!(is_in_file(uri, Path::new(path)), "{path}");
+        }
+        for (path, uri) in [
+            ("/w/per%20cent/a.py", "file:///w/per%20cent/a.py"),
+            ("/w/per%41cent/a.py", "file:///w/perAcent/a.py"),
+            ("/w/hash#dir/a.py", "file:///w/hash"),
+            ("/w/q?dir/a.py", "file:///w/q"),
+        ] {
+            assert!(!is_in_file(uri, Path::new(path)), "{path}");
+        }
     }
 
     #[test]

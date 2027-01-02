@@ -781,7 +781,7 @@ impl DaemonServer {
         let mut entries = Vec::with_capacity(params.queries.len());
         for query in params.queries {
             let file_str = Self::open_query_document(client, &params.workspace, &query).await?;
-            let items = with_warmup(
+            let mut items = with_warmup(
                 "prepare type hierarchy",
                 &WARMUP_DELAYS,
                 |items: &Vec<TypeHierarchyItem>| !items.is_empty(),
@@ -789,6 +789,8 @@ impl DaemonServer {
                 None,
             )
             .await?;
+
+            items.retain(|item| is_class_at(item, &query));
 
             let source = tokio::fs::read_to_string(&file_str)
                 .await
@@ -1175,6 +1177,16 @@ fn to_daemon_error(error: &anyhow::Error) -> DaemonError {
     }
 }
 
+/// Whether `item` is the class whose name is at the position in `query`.
+///
+/// For a class whose decorator returns something else, ty answers with the type
+/// of that instead: `@print` above a class gives `NoneType`. Reporting it would
+/// show the hierarchy of a class nobody asked about.
+fn is_class_at(item: &TypeHierarchyItem, query: &PositionQuery) -> bool {
+    let start = &item.selection_range.start;
+    (start.line, start.character) == (query.line, query.column)
+}
+
 /// Identity of a definition: `(uri, selectionRange.start)`.
 ///
 /// `selectionRange` (the name token) rather than `range`, because `range`
@@ -1449,6 +1461,34 @@ mod tests {
             assert_eq!(error.code, -32005);
             assert_eq!(error.as_unsupported_by_ty(), Some((feature, "0.0.18")));
         }
+    }
+
+    #[test]
+    fn only_the_class_at_the_queried_position_is_kept() {
+        use crate::lsp::protocol::{Position, Range};
+        let item = |line, character| {
+            let start = Position { line, character };
+            let range = Range { start: start.clone(), end: start };
+            TypeHierarchyItem {
+                name: "A".to_string(),
+                kind: SymbolKind::Class,
+                detail: None,
+                uri: "file:///w/a.py".to_string(),
+                range: range.clone(),
+                selection_range: range,
+                tags: None,
+                extra: serde_json::Map::new(),
+            }
+        };
+        let query = PositionQuery {
+            label: "A".to_string(),
+            file: PathBuf::from("/w/a.py"),
+            line: 3,
+            column: 6,
+        };
+        assert!(is_class_at(&item(3, 6), &query));
+        assert!(!is_class_at(&item(3, 7), &query));
+        assert!(!is_class_at(&item(1004, 6), &query));
     }
 
     #[test]

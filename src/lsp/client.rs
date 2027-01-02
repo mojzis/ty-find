@@ -73,6 +73,34 @@ fn reject_lsp_error(response: LSPResponse, method: &str) -> Result<LSPResponse> 
     Ok(response)
 }
 
+/// The LSP error code for an answer that became outdated while it was computed.
+const CONTENT_MODIFIED: i32 = -32801;
+
+/// How long (ms) to wait before sending a request again after
+/// [`CONTENT_MODIFIED`].
+const CONTENT_MODIFIED_DELAYS: [u64; 5] = [10, 50, 100, 200, 400];
+
+/// Send a request for which an error must not read as an empty answer.
+///
+/// ty cancels running requests with [`CONTENT_MODIFIED`] whenever a document is
+/// opened, which another `tyf` using the same daemon can do at any moment. The
+/// request itself is fine, so it is sent again.
+async fn send_checked<F, Fut>(method: &str, mut send: F) -> Result<LSPResponse>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<LSPResponse>>,
+{
+    for delay in CONTENT_MODIFIED_DELAYS {
+        let response = send().await?;
+        if response.error.as_ref().is_none_or(|error| error.code != CONTENT_MODIFIED) {
+            return reject_lsp_error(response, method);
+        }
+        tracing::debug!("{method}: content modified, retrying in {delay}ms...");
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    reject_lsp_error(send().await?, method)
+}
+
 /// Parse a response that is a single `Location`, an array of them, or null.
 ///
 /// `what` names the request in the error message.
@@ -453,9 +481,9 @@ impl TyLspClient {
         character: u32,
     ) -> Result<Vec<TypeHierarchyItem>> {
         let method = "textDocument/prepareTypeHierarchy";
-        let response = self.send_position_request(method, file_path, line, character).await?;
+        let send = || self.send_position_request(method, file_path, line, character);
 
-        parse_response_array(reject_lsp_error(response, method)?)
+        parse_response_array(send_checked(method, send).await?)
     }
 
     /// Fetch the classes one hop from `item`, in the given direction.
@@ -469,9 +497,9 @@ impl TyLspClient {
     ) -> Result<Vec<TypeHierarchyItem>> {
         let params = serde_json::json!({ "item": serde_json::to_value(item)? });
         let method = direction.lsp_method();
-        let response = self.send_request(method, params).await?;
+        let send = || self.send_request(method, params.clone());
 
-        parse_response_array(reject_lsp_error(response, method)?)
+        parse_response_array(send_checked(method, send).await?)
     }
 
     /// Find the implementations of the symbol at a position. For a method that
@@ -731,6 +759,37 @@ mod tests {
 
         let passed = reject_lsp_error(response(Some(json!([])), None), "typeHierarchy/subtypes");
         assert_eq!(passed.unwrap().result, Some(json!([])));
+    }
+
+    /// Answer a request with each of `codes` in turn, `None` being a success.
+    /// Returns the result and how many requests were sent.
+    async fn send_checked_against(codes: &[Option<i32>]) -> (Result<LSPResponse>, usize) {
+        let sent = std::cell::Cell::new(0);
+        let result = send_checked("typeHierarchy/subtypes", || {
+            let code = codes[sent.get().min(codes.len() - 1)];
+            sent.set(sent.get() + 1);
+            let error = code.map(|code| LSPError { code, message: "boom".into() });
+            let result = code.is_none().then(|| json!([]));
+            async { Ok(LSPResponse { jsonrpc: "2.0".into(), id: json!(1), result, error }) }
+        })
+        .await;
+        (result, sent.get())
+    }
+
+    #[tokio::test]
+    async fn content_modified_is_retried_and_other_errors_are_not() {
+        let (result, sent) =
+            send_checked_against(&[Some(CONTENT_MODIFIED), Some(CONTENT_MODIFIED), None]).await;
+        assert_eq!((result.unwrap().result, sent), (Some(json!([])), 3));
+
+        let (result, sent) = send_checked_against(&[Some(-32603), None]).await;
+        assert!(result.is_err());
+        assert_eq!(sent, 1);
+
+        let (result, sent) = send_checked_against(&[Some(CONTENT_MODIFIED)]).await;
+        let Err(err) = result else { panic!("must give up with an error") };
+        assert_eq!(err.to_string(), "ty failed typeHierarchy/subtypes: boom (code -32801)");
+        assert_eq!(sent, CONTENT_MODIFIED_DELAYS.len() + 1);
     }
 
     #[test]

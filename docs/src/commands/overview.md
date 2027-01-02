@@ -17,7 +17,15 @@ tyf [OPTIONS] <COMMAND>
 : Enable verbose output
 
 **`--format`**
-: Output format: human (default), json, csv, or paths
+: Output format: human (default), json, csv, or paths.
+  When nothing matches, `find` with one symbol, `find --fuzzy`, `list` and
+  `members` print `[]` for json, only the header row for csv, and nothing for
+  paths; the message saying what was not found goes to stderr. When only some
+  symbols of `find --fuzzy` or `members` match, stdout holds the matches and
+  stderr names the rest. `show`, `refs`, `calls` and `find` with several symbols
+  also print only the header row for csv and nothing for paths, but keep their
+  usual json shape (an object, or one entry per symbol) with empty results, and
+  print no message on stderr.
 
 **`--detail`**
 : Output detail level: condensed (token-efficient, default) or full (verbose)
